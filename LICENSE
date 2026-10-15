@@ -1,121 +1,108 @@
-Creative Commons Legal Code
+# Proprietary Software License — WinterCraft Discord Ticket Bot
 
-CC0 1.0 Universal
+**Copyright © 2026 PwiePixel — PixelCST Media Tech (Sole Proprietorship). All rights reserved.**
 
-    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
-    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN
-    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS
-    INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES
-    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS
-    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM
-    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED
-    HEREUNDER.
+| Project Information | Details |
+|---|---|
+| **Project** | WinterCraft Discord Ticket Bot |
+| **Developer** | PwiePixel |
+| **Studio / Business** | PixelCST Media Tech (Sole Proprietorship) |
+| **Commissioned for** | WinterCraft |
+| **Official Repository** | This GitHub repository |
 
-Statement of Purpose
 
-The laws of most jurisdictions throughout the world automatically confer
-exclusive Copyright and Related Rights (defined below) upon the creator
-and subsequent owner(s) (each and all, an "owner") of an original work of
-authorship and/or a database (each, a "Work").
+## 1. Ownership and Copyright
 
-Certain owners wish to permanently relinquish those rights to a Work for
-the purpose of contributing to a commons of creative, cultural and
-scientific works ("Commons") that the public can reliably and without fear
-of later claims of infringement build upon, modify, incorporate in other
-works, reuse and redistribute as freely as possible in any form whatsoever
-and for any purposes, including without limitation commercial purposes.
-These owners may contribute to the Commons to promote the ideal of a free
-culture and the further production of creative, cultural and scientific
-works, or to gain reputation or greater distribution for their Work in
-part through the use and efforts of others.
+The **WinterCraft Discord Ticket Bot** was developed by **PwiePixel**, operating under **PixelCST Media Tech**, a sole proprietorship, on behalf of WinterCraft.
+The original source code, implementation, architecture, custom features, and associated development work are protected by applicable copyright and intellectual property laws.
+**PwiePixel / PixelCST Media Tech must be credited as the original developer of the bot.**
+WinterCraft's rights to the project are governed by the applicable agreement between the parties.
+Nothing in this license transfers ownership or grants rights beyond those expressly agreed or permitted by the relevant rights holders.
 
-For these and/or other purposes and motivations, and without any
-expectation of additional consideration or compensation, the person
-associating CC0 with a Work (the "Affirmer"), to the extent that he or she
-is an owner of Copyright and Related Rights in the Work, voluntarily
-elects to apply CC0 to the Work and publicly distribute the Work under its
-terms, with knowledge of his or her Copyright and Related Rights in the
-Work and the meaning and intended legal effect of CC0 on those rights.
+## 2. Authorized Use
 
-1. Copyright and Related Rights. A Work made available under CC0 may be
-protected by copyright and related or neighboring rights ("Copyright and
-Related Rights"). Copyright and Related Rights include, but are not
-limited to, the following:
+The WinterCraft Discord Ticket Bot is intended for the ticket management and support operations of WinterCraft.
+The bot and its source code **may not be used for unrelated personal projects, independent Discord servers, or commercial projects** without prior written permission from the relevant rights holders.
+Access to this repository does not grant unrestricted permission to operate, reuse, or adapt the bot for independent purposes.
 
-  i. the right to reproduce, adapt, distribute, perform, display,
-     communicate, and translate a Work;
- ii. moral rights retained by the original author(s) and/or performer(s);
-iii. publicity and privacy rights pertaining to a person's image or
-     likeness depicted in a Work;
- iv. rights protecting against unfair competition in regards to a Work,
-     subject to the limitations in paragraph 4(a), below;
-  v. rights protecting the extraction, dissemination, use and reuse of data
-     in a Work;
- vi. database rights (such as those arising under Directive 96/9/EC of the
-     European Parliament and of the Council of 11 March 1996 on the legal
-     protection of databases, and under any national implementation
-     thereof, including any amended or successor version of such
-     directive); and
-vii. other similar, equivalent or corresponding rights throughout the
-     world based on applicable law or treaty, and any national
-     implementations thereof.
+## 3. Development and Contributions
 
-2. Waiver. To the greatest extent permitted by, but not in contravention
-of, applicable law, Affirmer hereby overtly, fully, permanently,
-irrevocably and unconditionally waives, abandons, and surrenders all of
-Affirmer's Copyright and Related Rights and associated claims and causes
-of action, whether now known or unknown (including existing as well as
-future claims and causes of action), in the Work (i) in all territories
-worldwide, (ii) for the maximum duration provided by applicable law or
-treaty (including future time extensions), (iii) in any current or future
-medium and for any number of copies, and (iv) for any purpose whatsoever,
-including without limitation commercial, advertising or promotional
-purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each
-member of the public at large and to the detriment of Affirmer's heirs and
-successors, fully intending that such Waiver shall not be subject to
-revocation, rescission, cancellation, termination, or any other legal or
-equitable action to disrupt the quiet enjoyment of the Work by the public
-as contemplated by Affirmer's express Statement of Purpose.
+Authorized contributors may:
+- Inspect the source code.
+- Modify and extend existing functionality.
+- Fix bugs and implement new features.
+- Contribute security patches and improvements.
+- Submit changes for the continued development and maintenance of the WinterCraft Discord Ticket Bot.
 
-3. Public License Fallback. Should any part of the Waiver for any reason
-be judged legally invalid or ineffective under applicable law, then the
-Waiver shall be preserved to the maximum extent permitted taking into
-account Affirmer's express Statement of Purpose. In addition, to the
-extent the Waiver is so judged Affirmer hereby grants to each affected
-person a royalty-free, non transferable, non sublicensable, non exclusive,
-irrevocable and unconditional license to exercise Affirmer's Copyright and
-Related Rights in the Work (i) in all territories worldwide, (ii) for the
-maximum duration provided by applicable law or treaty (including future
-time extensions), (iii) in any current or future medium and for any number
-of copies, and (iv) for any purpose whatsoever, including without
-limitation commercial, advertising or promotional purposes (the
-"License"). The License shall be deemed effective as of the date CC0 was
-applied by Affirmer to the Work. Should any part of the License for any
-reason be judged legally invalid or ineffective under applicable law, such
-partial invalidity or ineffectiveness shall not invalidate the remainder
-of the License, and in such case Affirmer hereby affirms that he or she
-will not (i) exercise any of his or her remaining Copyright and Related
-Rights in the Work or (ii) assert any associated claims and causes of
-action with respect to the Work, in either case contrary to Affirmer's
-express Statement of Purpose.
+All contributions must comply with this license and any additional agreements established by the project maintainers.
+Contributing to the project does not automatically grant ownership of the entire bot or permission to publish, redistribute, or independently use it.
+The rights to individual contributions remain subject to applicable law and any separate agreement governing those contributions.
 
-4. Limitations and Disclaimers.
+## 4. Redistribution and Publication Restrictions
 
- a. No trademark or patent rights held by Affirmer are waived, abandoned,
-    surrendered, licensed or otherwise affected by this document.
- b. Affirmer offers the Work as-is and makes no representations or
-    warranties of any kind concerning the Work, express, implied,
-    statutory or otherwise, including without limitation warranties of
-    title, merchantability, fitness for a particular purpose, non
-    infringement, or the absence of latent or other defects, accuracy, or
-    the present or absence of errors, whether or not discoverable, all to
-    the greatest extent permissible under applicable law.
- c. Affirmer disclaims responsibility for clearing rights of other persons
-    that may apply to the Work or any use thereof, including without
-    limitation any person's Copyright and Related Rights in the Work.
-    Further, Affirmer disclaims responsibility for obtaining any necessary
-    consents, permissions or other rights required for any use of the
-    Work.
- d. Affirmer understands and acknowledges that Creative Commons is not a
-    party to this document and has no duty or obligation with respect to
-    this CC0 or use of the Work.
+**Publishing or redistributing the bot is prohibited without prior written permission from the relevant rights holders.**
+Without prior written authorization, you may not:
+
+- Publish or distribute the bot or its source code as your own project.
+- Upload or mirror the source code in another public repository.
+- Release modified or unmodified versions of the bot to the public.
+- Sell, sublicense, rent, or commercially distribute the bot or its source code.
+- Remove copyright notices or misrepresent the original developer.
+- Reuse the bot or its source code in an unrelated project.
+- Distribute private builds, credentials, configuration files, or other confidential project material.
+
+**Permission to contribute to development does not grant permission to publish or redistribute the project.**
+
+## 5. Mandatory Attribution
+
+All authorized uses and contributions must preserve appropriate copyright notices and identify the original developer.
+The following attribution must be retained in relevant source files, documentation, and project credits:
+> Developed by **PwiePixel — PixelCST Media Tech (Sole Proprietorship)**.
+The project must also be identified as the **WinterCraft Discord Ticket Bot**, developed for WinterCraft.
+No contributor may remove or alter these attributions in a way that misrepresents the origin or ownership of the project.
+
+## 6. Official Repository and Updates
+
+This GitHub repository is the **official repository** of the WinterCraft Discord Ticket Bot.
+The latest official source code, development updates, bug fixes, and security updates will be published through this repository or through release channels explicitly designated by the project maintainers.
+Contributors and authorized users should refer to this repository to obtain the latest officially published updates.
+Third-party copies, forks, and mirrors are not official releases and may not contain the latest features, bug fixes, or security patches.
+The maintainers do not guarantee a specific release schedule or uninterrupted availability.
+
+## 7. Security and Responsible Disclosure
+
+Security vulnerabilities should be reported privately to the authorized project maintainers.
+Unauthorized publication of vulnerabilities before they can be assessed, exploitation of security defects, and distribution of modified builds falsely presented as official releases are prohibited to the extent permitted by applicable law.
+No guarantee is made that every vulnerability will be detected or that every security issue can be prevented.
+
+## 8. Third-Party Components
+
+Third-party libraries, dependencies, and other externally licensed components remain subject to their respective licenses.
+This license applies only to material for which the relevant rights holders are entitled to impose these terms.
+Nothing in this license overrides rights granted by applicable third-party licenses.
+
+## 9. Disclaimer of Warranty
+
+The software is provided **"AS IS"**, to the maximum extent permitted by applicable law, without warranties of any kind, whether express or implied.
+The maintainers do not guarantee that the bot will be error-free, continuously available, or secure against every possible threat.
+Nothing in this section excludes or limits liability where such exclusion or limitation is prohibited by applicable law.
+
+## 10. Termination
+
+Permission granted under this license may be terminated in the event of a material violation, subject to applicable law and any mandatory notice or cure requirements.
+Upon termination, any use or distribution that is no longer authorized must cease.
+
+## 11. Reservation of Rights
+
+All rights not expressly granted under this license are reserved by the relevant rights holders.
+No permission to publish, redistribute, sublicense, commercially exploit, or independently reuse the WinterCraft Discord Ticket Bot is implied by access to this repository.
+
+## 12. Applicable Law
+
+This license is subject to applicable copyright and other laws. Any applicable jurisdiction and dispute-resolution provisions agreed between the relevant parties remain unaffected.
+If any provision is held unenforceable, the remaining provisions shall continue to apply to the extent permitted by law.
+
+
+**Copyright © 2026 PwiePixel — PixelCST Media Tech (Sole Proprietorship). All rights reserved.**
+**WinterCraft Discord Ticket Bot — Developed for WinterCraft.**
+**Unauthorized publication, redistribution, and independent reuse are prohibited.**
