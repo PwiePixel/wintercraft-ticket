@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { sendModLog } = require('../../utils/modlog');
 const E = require('../../utils/embeds');
+const { resolveOptionMember } = require('../../rest/memberLookup');
 const DURATIONS = [
     { name: '60 Sekunden', value: 60_000 },
     { name: '5 Minuten', value: 5 * 60_000 },
@@ -29,7 +30,7 @@ module.exports = {
         const reason = interaction.options.getString('grund') || 'Kein Grund angegeben';
         await interaction.deferReply();
 
-        const member = await interaction.guild.members.fetch(user.id).catch(() => null);
+        const member = await resolveOptionMember(interaction, 'user');
         if (!member) {
             return interaction.editReply(E.error('❌ Dieser Nutzer ist nicht auf dem Server.'));
         }
