@@ -441,12 +441,12 @@ async function recoverTicketCreations({ maxAgeMs = 24 * 60 * 60 * 1000 } = {}) {
     return { resumed, expired };
 }
 
-function registerCreationJobs(queue, { concurrency = 2 } = {}) {
+function registerCreationJobs(queue, { concurrency = 4, timeoutMs = 90_000 } = {}) {
     queue.register(JOB_CREATE, runCreateJob, {
         concurrency,
         maxAttempts: 5,
         backoff: { baseMs: 1500, maxMs: 30_000 },
-        timeoutMs: 90_000,
+        timeoutMs,
         onFailed: onCreateFailed,
     });
 }

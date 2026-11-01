@@ -81,7 +81,7 @@ const systemMonitor = startSystemMonitor({ intervalMs: config.monitoring.sampleI
 
 // --- Queue ---------------------------------------------------------------------
 const queue = createQueue(config);
-registerCreationJobs(queue, { concurrency: config.queue.ticketCreateConcurrency });
+registerCreationJobs(queue, { concurrency: config.queue.ticketCreateConcurrency, timeoutMs: config.tickets.createTimeoutMs });
 registerLifecycleJobs(queue);
 services.set('queue', queue);
 
