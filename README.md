@@ -92,15 +92,27 @@ Für **@everyone** ist der Kanal unsichtbar.
   Mehrfachklicks erzeugen kein zweites Ticket (siehe `/config ticket-limit`),
   und ist die Ticket-Kategorie voll (Discord-Limit: 50 Kanäle), legt der Bot
   automatisch eine **Überlauf-Kategorie** mit denselben Berechtigungen an.
-- **`/ticket move <rolle> [zusätzlich]`** – „Ticket verschieben“: Ändert im
-  Nachhinein, welche Team-Rolle für das Ticket zuständig ist. Praktisch, wenn
-  sich z. B. ein Community-Ticket als Technik-Thema herausstellt (oder
-  umgekehrt). Standardmäßig **ersetzt** die neue Rolle die alte(n); mit
-  `zusätzlich: true` wird sie stattdessen **ergänzt**, sodass beide Teams
-  Zugriff behalten. Entspricht die neue Rollen-Zusammensetzung exakt einer
-  bekannten Panel-Kategorie, **folgt der Transkript-Log-Kanal automatisch**
-  dieser Kategorie (z. B. Kategorie 1 → Log-Kanal 1, nach dem Verschieben zu
-  Kategorie 2 → Log-Kanal 2), ohne dass das Team das separat einstellen muss.
+- **`/ticket move kategorie:<Kategorie>`** – „Ticket in eine andere Kategorie
+  verschieben“: Die Kategorie wird aus einer Vorschlagsliste aller
+  Panel-Kategorien gewählt. Danach sind die Team-Rolle(n) **dieser** Kategorie
+  zuständig, Kategorie-Name und Transkript-Log-Kanal folgen ebenfalls. Praktisch,
+  wenn sich z. B. ein Community-Ticket als Technik-Thema herausstellt.
+- **`/ticket move rolle:<Rolle> [zusätzlich]`** – wie bisher: Ändert im
+  Nachhinein, welche Team-Rolle für das Ticket zuständig ist. Standardmäßig
+  **ersetzt** die neue Rolle die alte(n); mit `zusätzlich: true` wird sie
+  stattdessen **ergänzt**, sodass beide Teams Zugriff behalten. Entspricht die
+  neue Rollen-Zusammensetzung exakt einer bekannten Panel-Kategorie, **folgt
+  der Transkript-Log-Kanal automatisch** dieser Kategorie.
+  In beiden Fällen behalten die **Standard-Team-Rollen** immer ihren Zugriff.
+- **Standard-Team-Rollen** (`/setup` → 🎭 Team-Rollen oder `/config team-roles`):
+  Mehrere Rollen, die **alle Tickets aller Kategorien** sehen und bearbeiten
+  dürfen – schließen, archivieren, Priorität setzen, Nutzer hinzufügen,
+  Team-Thread und Tickets in eine andere Kategorie verschieben. Sie werden in
+  jedem neuen Ticket-Kanal eingetragen; bei einer Änderung passt der Bot
+  bereits bestehende Tickets automatisch im Hintergrund an. Hat eine Kategorie
+  keine eigene Team-Rolle, werden die Standard-Team-Rollen bei neuen Tickets
+  benachrichtigt. (Ersetzt die frühere einzelne „Fallback-Team-Rolle“; eine
+  bereits gesetzte Rolle wird automatisch übernommen.)
 - `/ticket add` / `/ticket remove` – einzelne Nutzer zusätzlich zum Ticket hinzufügen/entfernen.
 - **Prioritäten-System**: Team-Mitglieder setzen im Ticket per Auswahlmenü oder
   mit `/priority` die Dringlichkeit – 🟢 Niedrig, 🟡 Mittel, 🟠 Hoch, 🔴 Dringend.
@@ -128,7 +140,7 @@ und **endgültiges Archivieren** (Transkript + Löschen, nur Team):
 - **Archivieren** (`/archivieren` oder der **🗄️-Button**) ist **nur dem
   Team vorbehalten**: Administratoren, die für dieses Ticket zuständige(n)
   Rolle(n) (Kategorie-Rolle bzw. per `/ticket move` aktualisiert), oder die
-  globale Fallback-Team-Rolle (`/setup` → Team-Rolle) – siehe
+  **Standard-Team-Rollen** (`/setup` → 🎭 Team-Rollen) – siehe
   `canArchiveTicket()` weiter unten. Weder der Ticket-Ersteller noch
   Team-Mitglieder anderer Departments dürfen ein fremdes Ticket archivieren.
   Erzeugt **zwei vollständige Transkripte**, beide mit demselben Anspruch:
@@ -206,7 +218,7 @@ klicken, Rolle/Kanal auswählen, fertig. Alle Rollen-Auswahlmenüs erlauben
 
 | Button | Stellt ein |
 |--------|------------|
-| 🎭 Team-Rolle | Fallback-Team-Rolle (`ticketStaffRoleId`) |
+| 🎭 Team-Rollen | **Standard-Team-Rollen** (bis zu 10): Zugriff auf alle Tickets aller Kategorien, inkl. Verschieben (`ticketStaffRoleIds`) |
 | 🔎 Lookup-Voll-Rolle(n) | Wer bei `/lookup` die **volle** Ansicht sieht (bis zu 5 Rollen) |
 | 📁 Ticket-Kategorie | Discord-Kategorie für neue Ticket-Kanäle |
 | 📄 Ticket-Log | Kanal für Ticket-Transkript-Kopien |
@@ -237,16 +249,16 @@ Befehl zwar in der Liste, bekommen beim Ausführen aber eine klare
 Ablehnungsmeldung. Zwei getrennte Prüfungen:
 
 - **`isTeamMember()`** – für `/lookup`, `/priority` (Ansicht) und `/ticket`:
-  gilt, wer Administrator/*Server verwalten* ist, die Fallback-Team-Rolle
-  (`/setup` → 🎭 Team-Rolle) hat, eine Lookup-Vollzugriff-Rolle hat, oder
+  gilt, wer Administrator/*Server verwalten* ist, eine Standard-Team-Rolle
+  (`/setup` → 🎭 Team-Rollen) hat, eine Lookup-Vollzugriff-Rolle hat, oder
   Inhaber einer Rolle ist, die **irgendeiner** Ticket-Panel-Kategorie
   zugewiesen wurde.
 - **`canArchiveTicket()`** – **enger**, nur für **Ticket archivieren**
   (`/archivieren`, der 🗄️-Button) und den **Team-Thread** (`/staff-thread`,
   der 🧵-Button): gilt ausschließlich für **Administratoren**, Inhaber der
   Rolle(n), die **konkret für dieses eine Ticket** zuständig sind
-  (Kategorie-Rolle bzw. per `/ticket move` aktualisiert), oder die globale
-  Fallback-Team-Rolle. Weder der Ticket-Ersteller noch Team-Mitglieder
+  (Kategorie-Rolle bzw. per `/ticket move` aktualisiert), oder eine der
+  Standard-Team-Rollen. Weder der Ticket-Ersteller noch Team-Mitglieder
   anderer Departments dürfen ein fremdes Ticket archivieren, selbst wenn sie
   anderswo als Team zählen. Das reine **Schließen** (`/close`, 🔒-Button) ist
   davon bewusst **unabhängig** und für jeden im Ticket nutzbar, inkl. des
@@ -346,6 +358,13 @@ Alle Aktionen werden **immer** in der Datenbank festgehalten (für das
 [Team-Dashboard](#-team-dashboard)) und – sofern gesetzt – zusätzlich im
 **Mod-Log-Kanal** gepostet (`/config mod-log`).
 
+Die Befehle sind für Community-Moderatoren gedacht: Sichtbar und nutzbar sind
+sie für alle, die die passende Discord-Berechtigung haben (*Mitglieder bannen*,
+*Mitglieder kicken*, *Mitglieder im Timeout*, *Nachrichten verwalten*) –
+**Administrator ist nicht nötig**. Moderatoren können niemanden mit gleicher
+oder höherer Rolle bannen. Feinjustierung pro Rolle ist in Discord unter
+*Servereinstellungen → Integrationen → Bot* möglich.
+
 ### Login & Zugriffsrechte
 Der Bot startet beim Hochfahren automatisch einen eigenen Web-Server
 (Express) mit **Discord-OAuth2-Login** – um ein Transkript zu sehen, muss
@@ -354,8 +373,8 @@ Ticket zu tun gehabt haben:
 
 - **Zugriff auf ein Transkript** haben: der **Ticket-Ersteller**, jede Person
   mit einer der **Team-Rollen, die zum Schließ-Zeitpunkt für das Ticket
-  zuständig waren**, sowie Server-**Administratoren**/Mitglieder mit
-  *Server verwalten*. Alle anderen bekommen eine „Kein Zugriff“-Seite (403).
+  zuständig waren**, die **Standard-Team-Rollen** (alle Kategorien) sowie
+  Server-**Administratoren**/Mitglieder mit *Server verwalten*. Alle anderen bekommen eine „Kein Zugriff“-Seite (403).
 - Die Berechtigung wird bei **jedem Aufruf live** anhand der aktuellen
   Discord-Rollen geprüft – Rollenänderungen wirken sich sofort aus, ganz
   ohne Neu-Login.
@@ -391,7 +410,8 @@ Alle Einstellungen werden **pro Server** in `data/db.json` gespeichert.
 | Subcommand | Zweck |
 |------------|-------|
 | `/config view` | Zeigt die aktuelle Konfiguration. |
-| `/config ticket-staff-role` | Fallback-Team-Rolle (Pings, falls genutzt). |
+| `/config team-roles` | **Standard-Team-Rollen** per Auswahlmenü festlegen (mehrere, aktuelle Auswahl vorbelegt): Zugriff auf alle Tickets aller Kategorien inkl. Verschieben. Bestehende Tickets werden automatisch angepasst. |
+| `/config ticket-staff-role` | Fügt **eine** weitere Standard-Team-Rolle hinzu (bestehende bleiben erhalten). |
 | `/config ticket-log` | **Globaler Standard-Kanal** für Ticket-Transkripte (steuert auch, ob Tickets beim Schließen gelöscht werden). Einzelne Ticket-Kategorien können in `/create-panel` einen eigenen, abweichenden Log-Kanal bekommen, der diesen Standard dann überschreibt. |
 | `/config ticket-category` | Discord-Kategorie, unter der neue Ticket-Kanäle erstellt werden. |
 | `/config mod-log` | Kanal für Moderations-Logs. |

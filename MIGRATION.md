@@ -1,11 +1,36 @@
 # Migration auf die neue Architektur
 
+## Datenübernahme: nichts neu einstellen
+
+Die neue Version arbeitet mit dem **bestehenden** `data/`-Ordner und der **bestehenden** `.env` weiter.
+Alles bleibt erhalten und wird ohne Neueinrichtung übernommen (automatisiert geprüft in `test/migration.test.js`
+mit einer Datenbank im Format der bisherigen Version):
+
+| Daten | Verhalten |
+|---|---|
+| Einstellungen (Kanäle, Kategorie, Farbe, Auto-Archiv, Lookup-Rollen, Mod-Log, TempVoice) | unverändert |
+| Ticket-Panels und Departments | unverändert; bestehende Panel-Nachrichten und Buttons funktionieren weiter |
+| Offene und geschlossene Tickets | laufen weiter (schließen, öffnen, archivieren, Auto-Archivierung); auch sehr alte Datensätze ohne Status |
+| Ticketnummern und Nutzer-Zähler | zählen weiter (nach #41 folgt #42) |
+| Verwarnungen, Moderations-Protokoll, Ticket-Historie, Bot-Status | unverändert |
+| Transkripte | bleiben in `data/transcripts/`, Links (`/t/<id>`) funktionieren weiter |
+| `.env` | alle bisherigen Variablen gelten weiter; neue sind optional |
+| Fallback-Team-Rolle | wird automatisch zur ersten **Standard-Team-Rolle**; beim ersten Start trägt der Bot sie in alle bestehenden Ticket-Kanäle ein (bisher hatte sie dort keinen Zugriff) |
+
+Vor der Umstellung des Datenbank-Schemas wird automatisch ein Backup des unveränderten Altbestands angelegt
+(`data/backups/db-pre-v2-*.json`).
+
+**Wichtig:** Den `data/`-Ordner nicht löschen oder neu anlegen. Wird der Bot in ein neues Verzeichnis installiert,
+den alten `data/`-Ordner und die `.env` dorthin kopieren (oder `DATA_DIR` auf den alten Ordner setzen).
+
 ## Was sich ändert
 
 | Bereich | Änderung | Handlungsbedarf |
 |---|---|---|
 | Datenbank | `data/db.json` Schema v1 → v2 (neue Collections, bestehende Daten unverändert) | keiner – automatisch beim ersten Start, inkl. Backup `data/backups/db-pre-v2-*.json` |
-| Intents | `GuildModeration` entfernt | keiner |
+| Intents | unverändert (alle bisherigen Intents bleiben aktiv, inkl. `GuildModeration` für die Moderation) | keiner |
+| Team-Rollen | „Fallback-Team-Rolle“ → mehrere **Standard-Team-Rollen** (`/setup` → 🎭 Team-Rollen, `/config team-roles`) | keiner – bestehende Rolle wird übernommen; optional weitere Rollen wählen |
+| `/ticket move` | zusätzlich Option `kategorie` (Vorschlagsliste); `rolle` funktioniert wie bisher | keiner |
 | Node.js | mindestens 20 (empfohlen 22 LTS) | ggf. Node aktualisieren |
 | Abhängigkeiten | `package-lock.json` neu; optional `bullmq`/`ioredis`; Tests: `ws` | `npm ci` statt `npm install` |
 | Neue Einstellungen | `.env.example` erweitert (alle optional, sinnvolle Standardwerte) | `.env` ergänzen: mindestens `SESSION_SECRET`, `NODE_ENV=production` |

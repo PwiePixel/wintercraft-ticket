@@ -62,6 +62,24 @@ Ticket:      open ⇄ closed (weich, mit Frist) ──► archiving ──► ar
 - Während `archiving`/`archived` sind Schließen, Priorität, Team-Thread und `/ticket` gesperrt
   („Dieses Ticket wird gerade archiviert.“).
 
+## Standard-Team-Rollen und Verschieben
+
+- **Standard-Team-Rollen** (`ticketStaffRoleIds`, bis zu 10; `/setup` → 🎭 Team-Rollen oder `/config team-roles`)
+  haben Zugriff auf **alle Tickets aller Kategorien** und dürfen alle Team-Aktionen ausführen: schließen,
+  archivieren, Priorität, Nutzer hinzufügen/entfernen, Team-Thread, verschieben, Transkripte ansehen.
+- Neue Ticket-Kanäle erhalten die Kategorie-Rolle(n) **und** die Standard-Team-Rollen. Benachrichtigt (Ping) wird
+  die Kategorie-Rolle; hat die Kategorie keine eigene Rolle, die Standard-Team-Rollen.
+- Ändert sich die Auswahl, gleicht der Job `ticket.syncStaffRoles` alle offenen und geschlossenen Tickets ab
+  (ein Job pro Kanal, gedrosselt über die Queue, dedupliziert; läuft auch beim Start für noch nicht angepasste
+  Tickets). Entfernt werden nur Rollen, die der Bot selbst als Standard-Team-Rolle eingetragen hat – nie die
+  zuständige Rolle der Kategorie. Maßgeblich ist dafür der Datensatz `staffRoleIdsApplied`, nicht der Kanal-Cache
+  von discord.js (der Rechte erst mit einem späteren Gateway-Event aktualisiert).
+- Gelöschte Rollen werden beim Anlegen eines Kanals übersprungen, statt die Ticket-Erstellung scheitern zu lassen.
+- **`/ticket move kategorie:<Kategorie>`** (Vorschlagsliste aller Panel-Kategorien) setzt Zuständigkeit,
+  Kategorie, Bezeichnung und Log-Kanal der Ziel-Kategorie; `/ticket move rolle:<Rolle>` funktioniert wie bisher.
+  Standard-Team-Rollen behalten dabei immer ihren Zugriff. Ein Verschieben, nach dem niemand aus dem Team das
+  Ticket mehr sehen könnte (Kategorie ohne Rolle und keine Standard-Team-Rollen), wird abgelehnt.
+
 ## Archivieren (Job `ticket.archive`)
 
 Ausgelöst per Button, `/archivieren` oder Auto-Sweep – dedupliziert über den Schlüssel `ticket-archive:<Kanal>`.
