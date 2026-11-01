@@ -10,9 +10,9 @@
  *   GuildVoiceStates  TempVoice-System                                       → nötig
  *   GuildMessages     Prefix-Befehle "!summon techteam" / "!jahaw"           → nötig
  *   MessageContent    Inhalte der Prefix-Befehle + Transkript-Inhalte        → nötig (privilegiert)
- *   GuildModeration   ENTFERNT – kein Listener nutzt Ban-/Audit-Log-Events;
- *                     /unban arbeitet per REST. Spart eingehende Events
- *                     (jeder Audit-Log-Eintrag wurde bisher zugestellt).
+ *   GuildModeration   Moderation (/ban, /unban, …): Ban-Events halten den
+ *                     Ban-Cache von discord.js aktuell (sonst findet /unban
+ *                     nach einer Entbannung u. U. einen veralteten Eintrag) → nötig
  *
  * Partials – nur Partials.Channel bleibt (Interactions in nicht gecachten
  * Kanälen). Message/ThreadMember/GuildMember entfernt: kein Event-Handler
@@ -27,6 +27,7 @@ const INTENTS = [
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildModeration,
 ];
 
 const PARTIALS = [Partials.Channel];

@@ -9,7 +9,7 @@
 | `GuildVoiceStates` | aktiv | TempVoice-System |
 | `GuildMessages` | aktiv | Prefix-Befehle `!summon techteam`, `!jahaw` |
 | `MessageContent` (privilegiert) | aktiv | Inhalt der Prefix-Befehle und der Transkripte (auch per REST nur mit Intent lesbar) |
-| `GuildModeration` | **entfernt** | Kein Listener nutzt Ban-/Audit-Log-Events. Spart eingehende Events für jeden Audit-Log-Eintrag. |
+| `GuildModeration` | aktiv | Moderation der Community-Moderatoren (`/ban`, `/unban`, …): Ban-Events halten den Ban-Cache von discord.js aktuell – ohne sie könnte `/unban` nach einer Entbannung einen veralteten Eintrag finden. Eingehende Events zählen nicht zum Gateway-Limit. |
 
 Partials: nur noch `Partials.Channel` (Interactions in nicht gecachten Kanälen).
 

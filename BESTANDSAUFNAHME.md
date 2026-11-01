@@ -49,7 +49,7 @@ Test reproduziert. **Vermutung** heißt: plausibel, aber ohne Produktionslogs ni
 
 | Punkt | Befund |
 |---|---|
-| Intents (`main.js:9–14`) | Guilds, GuildMessages, MessageContent, GuildMembers, GuildVoiceStates, **GuildModeration**. Letzteres wird von keinem Handler genutzt (kein Ban-/Audit-Log-Listener; `/unban` nutzt REST) → unnötiger eingehender Traffic (jeder Audit-Log-Eintrag). |
+| Intents (`main.js:9–14`) | Guilds, GuildMessages, MessageContent, GuildMembers, GuildVoiceStates, **GuildModeration**. Für Letzteres gibt es keinen eigenen Handler; discord.js hält damit aber den Ban-Cache aktuell, den `/unban` nutzt (`guild.bans.fetch`). **Korrektur gegenüber der ersten Analyse:** bleibt deshalb aktiv. Eingehende Events zählen nicht zum Gateway-Limit. |
 | Partials (`main.js:16`) | Message, Channel, ThreadMember, GuildMember – nur `Channel` wird für Interactions in nicht gecachten Kanälen gebraucht. |
 | Ausgehende Gateway-Events | Im Code nur Presence-Updates (`setPresence` beim Start und im Setup-Wizard). **Kein** `guild.members.fetch()` ohne Argument (Opcode 8). Einzelabfragen `members.fetch(id)` laufen über REST. |
 | Send-Limit | @discordjs/ws 1.2.3 drosselt ausgehende Nicht-Heartbeat/Identify/Resume-Payloads selbst auf 115/60 s (`dist/index.js:815`) – das 120/60-s-Limit kann vom Bot-Code praktisch nicht überschritten werden. |
