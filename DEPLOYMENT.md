@@ -20,7 +20,41 @@
 | General Information → Interactions Endpoint URL | optional `https://<domain>/interactions` (siehe INTERACTIONS.md) |
 | Bot-Berechtigungen im Server | Kanäle verwalten, Rollen verwalten (für Overwrites), Nachrichten verwalten, Nachrichten senden, Einbettungen, Dateien anhängen, Nachrichtenverlauf lesen, private Threads erstellen, Mitglieder verschieben, Mitglieder bannen/kicken/timeouten (Moderation) |
 
-## Installation
+## Automatische Installation (empfohlen)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PwiePixel/wintercraft-ticket/main/install.sh -o install.sh
+sudo bash install.sh
+```
+
+Ablauf (`install.sh`, sieben Schritte, jederzeit gefahrlos wiederholbar):
+
+| Schritt | Was passiert |
+|---|---|
+| 1 Systempakete | git, curl und Node.js 22 LTS (offizielles NodeSource-Paketarchiv) – nur, was fehlt |
+| 2 Programmcode | `git clone` nach `/opt/wintercraft-ticket` bzw. Aktualisierung (nur Fast-Forward; von Hand geänderte Dateien werden vorher per `git stash` gesichert). Eine alte Installation ohne git wird nach `/opt/wintercraft-ticket.alt-<datum>` verschoben und übernommen. |
+| 3 Abhängigkeiten | `npm ci --omit=dev`, Syntaxprüfung, Dienstbenutzer `wintercraft` ohne Login |
+| 4 Alte Daten | alte Installation, data-Ordner oder `db.json` übernehmen (Suche auf dem Server mit `s`); eine vorhandene Datenbank wird nur nach Rückfrage ersetzt und vorher gesichert |
+| 5 Einstellungen | `.env` aus `.env.example`: Bot-Token (bei Discord geprüft, inkl. Hinweis auf fehlende Intents), Application-ID, Domain bzw. IP, Client-Secret; `SESSION_SECRET`/`METRICS_TOKEN` werden zufällig erzeugt; Werte einer alten `.env` werden übernommen; Rechte 600 |
+| 6 HTTPS | optional Caddy mit automatischen Let's-Encrypt-Zertifikaten; der Bot lauscht dann nur noch lokal (`WEB_HOST=127.0.0.1`); belegte Ports 80/443 (z. B. nginx) werden erkannt |
+| 7 Autostart | systemd-Dienst (Vorlage `deploy/systemd`), andere laufende Kopien des Bots werden erkannt und auf Wunsch beendet (PM2, systemd, Einzelprozess), Start und Bereitschaftsprüfung (`/readyz`) |
+
+Am Ende zeigt das Script, was im Discord Developer Portal noch einzutragen ist (OAuth2-Redirect, ggf.
+Interactions Endpoint URL) und einen Einladungslink mit genau den benötigten Rechten (ohne Administrator).
+Tokens und Secrets werden nie angezeigt (Eingaben bleiben unsichtbar, Werte nie als Programmargument).
+
+| Befehl | Zweck |
+|---|---|
+| `sudo bash /opt/wintercraft-ticket/install.sh --update` | aktualisieren (Backup der Datenbank, Code, Abhängigkeiten, Neustart) – ohne Fragen |
+| `sudo bash /opt/wintercraft-ticket/install.sh --reconfigure` | Token, Domain usw. neu abfragen |
+| `sudo bash install.sh --dry-run` | Probelauf: zeigt nur, was passieren würde |
+| `sudo bash install.sh --import /pfad/zur/alten/installation` | Altdaten direkt angeben |
+| `bash install.sh --help` | alle Optionen |
+
+Ohne Rückfragen (z. B. für Automatisierung): `--non-interactive` mit `WCT_TOKEN`, `WCT_DOMAIN`, `WCT_HTTPS=caddy|none`,
+`WCT_CLIENT_SECRET`, `WCT_IMPORT`, `WCT_IMPORT_OVERWRITE=1`, `WCT_STOP_OLD=1` (siehe `--help`).
+
+## Manuelle Installation
 
 ```bash
 sudo useradd --system --home /opt/wintercraft-ticket --shell /usr/sbin/nologin wintercraft

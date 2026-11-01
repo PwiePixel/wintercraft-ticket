@@ -2,6 +2,26 @@
 
 Gebaut mit [discord.js v14](https://discord.js.org/) und **Components V2**.
 
+## Installation auf dem Server (automatisch)
+
+Auf einem Linux-Server mit systemd (z. B. Ubuntu oder Debian) als Administrator:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PwiePixel/wintercraft-ticket/main/install.sh -o install.sh
+sudo bash install.sh
+```
+
+Das Script installiert Node.js, den Bot, den Autostart und auf Wunsch HTTPS. Es fragt nur nach:
+
+1. **alten Daten** (optional): Ordner der alten Installation oder die alte `db.json` – oder `s`, um den Server danach
+   durchsuchen zu lassen. Liegt die Datei auf deinem PC, lade sie vorher hoch (siehe [MIGRATION.md](MIGRATION.md)).
+2. **Bot-Token** (wird bei Discord geprüft; aus einer alten `.env` automatisch übernommen),
+3. **Domain** (optional, für Transkript-Links und Login – ohne Domain läuft alles über die IP-Adresse),
+4. **Client-Secret** (optional, für den Login zu Transkripten und Dashboard).
+
+Alles andere (Secrets, Dienstbenutzer, Rechte, Backups) richtet das Script selbst ein. Aktualisieren:
+`sudo bash /opt/wintercraft-ticket/install.sh --update`. Details: [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Betrieb & Architektur
 
 | Dokument | Inhalt |

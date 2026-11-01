@@ -23,6 +23,29 @@ Vor der Umstellung des Datenbank-Schemas wird automatisch ein Backup des unverä
 **Wichtig:** Den `data/`-Ordner nicht löschen oder neu anlegen. Wird der Bot in ein neues Verzeichnis installiert,
 den alten `data/`-Ordner und die `.env` dorthin kopieren (oder `DATA_DIR` auf den alten Ordner setzen).
 
+### Alte Daten mit dem Installer übernehmen
+
+`install.sh` fragt in Schritt 4 nach den alten Daten. Am besten den **Ordner der alten Installation** angeben – dann
+werden `db.json`, die Transkripte (`data/transcripts`) und die Werte der alten `.env` (Token, Client-Secret, Lookup-API)
+übernommen. Es geht auch nur der alte `data`-Ordner oder nur die `db.json`. Mit `s` sucht der Installer selbst auf
+dem Server nach alten Datenbanken.
+
+Liegt die alte `db.json` auf deinem PC, lade sie vorher auf den Server, z. B. mit WinSCP/FileZilla (SFTP) oder:
+
+```bash
+scp db.json root@<server-ip>:/root/alte-db.json
+```
+
+Falls vorhanden, den alten Ordner `transcripts` mit hochladen (sonst funktionieren alte Transkript-Links nicht mehr):
+
+```bash
+scp -r transcripts root@<server-ip>:/root/alte-daten/
+```
+
+Dann im Installer `/root/alte-db.json` (bzw. den Ordner) angeben. Läuft der alte Bot noch auf demselben Server,
+erkennt der Installer ihn und beendet ihn auf Wunsch – zwei Bots mit demselben Token würden jede Aktion doppelt
+ausführen.
+
 ## Was sich ändert
 
 | Bereich | Änderung | Handlungsbedarf |
