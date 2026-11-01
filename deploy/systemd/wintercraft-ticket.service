@@ -1,0 +1,61 @@
+# systemd-Unit für den Wintercraft Ticket-Bot
+#
+# Installation (als root):
+#   cp deploy/systemd/wintercraft-ticket.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now wintercraft-ticket     # startet sofort UND nach jedem Server-Neustart
+#
+# Logs:     journalctl -u wintercraft-ticket -f
+# Neustart: systemctl restart wintercraft-ticket   (geordnetes Herunterfahren per SIGTERM)
+#
+# Pfade/Benutzer an die eigene Installation anpassen.
+
+[Unit]
+Description=Wintercraft Discord Ticket-Bot
+Documentation=file:///opt/wintercraft-ticket/DEPLOYMENT.md
+Wants=network-online.target
+After=network-online.target
+# Nur relevant bei QUEUE_DRIVER=redis:
+# After=redis-server.service
+# Wants=redis-server.service
+
+# Schutz vor Neustart-Schleifen: max. 10 Starts in 10 Minuten, danach bleibt der Dienst gestoppt
+# (schont Discords IDENTIFY-Kontingent von 1000/24 h; der Bot hat zusätzlich einen eigenen Startschutz).
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=wintercraft
+Group=wintercraft
+WorkingDirectory=/opt/wintercraft-ticket
+EnvironmentFile=/opt/wintercraft-ticket/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/wintercraft-ticket/main.js
+
+# Automatischer Neustart bei Absturz – mit wachsendem Abstand (systemd >= 254: RestartSteps/RestartMaxDelaySec)
+Restart=on-failure
+RestartSec=10s
+RestartSteps=5
+RestartMaxDelaySec=5min
+# Exit-Code 78 = Konfigurationsfehler (z. B. ungültiges Token, fehlende Intents) → kein sinnloser Neustart
+RestartPreventExitStatus=78
+
+# Geordnetes Herunterfahren: Web-Server → Queue → Datenbank → Gateway
+KillSignal=SIGTERM
+TimeoutStopSec=40s
+
+# Härtung
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/wintercraft-ticket/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
