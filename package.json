@@ -4,10 +4,16 @@
   "description": "Wintercraft Discord Bot",
   "main": "main.js",
   "scripts": {
-    "start": "node main.js"
+    "start": "node main.js",
+    "test": "node --test --test-concurrency=4 \"test/*.test.js\"",
+    "test:redis": "node --test test/queue.contract.test.js",
+    "loadtest": "node scripts/loadtest.js --sizes 10,25,50 --write LOADTEST-RESULTS.md",
+    "commands:sync": "node scripts/sync-commands.js",
+    "db:backup": "node scripts/db-backup.js --verify",
+    "check": "node scripts/check-syntax.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
@@ -17,5 +23,12 @@
     "express": "^5.2.1",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "bullmq": "^5.81.5",
+    "ioredis": "^5.11.1"
+  },
+  "devDependencies": {
+    "ws": "^8.22.1"
   }
 }

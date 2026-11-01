@@ -11,16 +11,29 @@ const { MAX_ROLES_PER_CATEGORY } = require('./panelBuilder');
 const drafts = new Map();
 const DRAFT_TTL = 10 * 60 * 1000;
 
-function createDraft({ guildId, name, emoji }) {
+function createDraft({ guildId, name, emoji, ownerId = null }) {
     const id = shortId();
     drafts.set(id, {
         id,
         guildId,
+        ownerId,
         name: name.slice(0, 80),
         emoji: emoji || null,
         createdAt: Date.now(),
     });
     return id;
+}
+
+/** Entfernt abgelaufene Entwürfe (verhindert langsames Anwachsen des Speichers). */
+function pruneExpiredDrafts(now = Date.now()) {
+    let removed = 0;
+    for (const [id, draft] of drafts) {
+        if (now - draft.createdAt > DRAFT_TTL) {
+            drafts.delete(id);
+            removed++;
+        }
+    }
+    return removed;
 }
 
 function getDraft(id) {
@@ -75,6 +88,7 @@ module.exports = {
     createDraft,
     getDraft,
     deleteDraft,
+    pruneExpiredDrafts,
     renderRoleStep,
     finalizeDepartment,
 };

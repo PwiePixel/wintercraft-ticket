@@ -1,0 +1,20 @@
+# Caddy als HTTPS-Reverse-Proxy (holt und erneuert Let's-Encrypt-Zertifikate automatisch).
+#
+#   1. Domain per DNS (A/AAAA) auf den Server zeigen lassen
+#   2. Domain unten eintragen, Datei nach /etc/caddy/Caddyfile kopieren
+#   3. systemctl reload caddy
+#
+# Danach in der .env: PUBLIC_URL=https://tickets.example.de
+# Discord Developer Portal → Interactions Endpoint URL: https://tickets.example.de/interactions
+
+tickets.example.de {
+	encode gzip
+
+	# /metrics und /status nicht öffentlich ausliefern (lokal per curl abrufbar)
+	@internal path /metrics /status
+	respond @internal 404
+
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

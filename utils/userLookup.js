@@ -2,6 +2,7 @@ const { addLookupHistory } = require('./store');
 
 const BASE_URL = (process.env.USER_LOOKUP_API_BASE_URL || '').replace(/\/+$/, '');
 const API_KEY = process.env.USER_LOOKUP_API_KEY || '';
+const LOOKUP_TIMEOUT_MS = 8000;
 
 const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 const MINECRAFT_NAME_PATTERN = /^[A-Za-z0-9_]{2,32}$/;
@@ -58,11 +59,14 @@ async function callLookup(path, type, identifier, context = {}) {
     try {
         response = await fetch(`${BASE_URL}${path}`, {
             headers: { 'x-api-key': API_KEY },
+            // Externe API darf Ticket-Erstellung/Befehle nicht unbegrenzt blockieren.
+            signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
         });
     } catch (error) {
-        console.error(`User-Lookup-Antwort: Verbindungsfehler (${error.message})`);
+        const reason = error?.name === 'TimeoutError' ? `keine Antwort innerhalb von ${LOOKUP_TIMEOUT_MS / 1000} s` : error.message;
+        console.error(`User-Lookup-Antwort: Verbindungsfehler (${reason})`);
         recordHistory(0, false);
-        return { ok: false, status: 0, message: `Verbindung zur User-Lookup-API fehlgeschlagen: ${error.message}` };
+        return { ok: false, status: 0, message: `Verbindung zur User-Lookup-API fehlgeschlagen: ${reason}` };
     }
 
     let body = null;

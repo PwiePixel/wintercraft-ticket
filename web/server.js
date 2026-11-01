@@ -1,5 +1,8 @@
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const cookieSession = require('cookie-session');
@@ -8,7 +11,10 @@ const { TRANSCRIPTS_DIR } = require('../utils/transcript');
 const { getTranscriptMeta } = require('../utils/store');
 const { buildAuthRouter, requireAuth, canAccessTranscript } = require('./auth');
 const { buildDashboardRouter } = require('./dashboard');
+const { moduleLogger } = require('../core/logger');
 const ID_PATTERN = /^[0-9a-f]{32}$/;
+
+const log = moduleLogger('web');
 
 function transcriptFilePath(id) {
     return path.join(TRANSCRIPTS_DIR, `${id}.html`);
@@ -39,22 +45,67 @@ function statusPage({ emoji, title, message }) {
 const notFoundPage = () => statusPage({ emoji: '🔍', title: 'Transcript Not Found', message: 'The link is invalid or the transcript has been removed.' });
 const forbiddenPage = () => statusPage({ emoji: '⛔', title: 'Access Denied', message: 'You are either not the ticket creator or a member of the responsible team.' });
 
-function startTranscriptServer(client) {
+/**
+ * Sicherheits-Header für alle HTML-Seiten. Die CSP erlaubt ausschließlich das
+ * bereits genutzte Tailwind-CDN-Skript; Inline-Skripte und Event-Handler sind
+ * blockiert (Schutz vor eingeschleustem HTML in Transkripten).
+ */
+function securityHeaders(req, res, next) {
+    res.set({
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Content-Security-Policy': [
+            "default-src 'none'",
+            "script-src https://cdn.tailwindcss.com",
+            "style-src 'unsafe-inline'",
+            'img-src https: data:',
+            'font-src https: data:',
+            "connect-src 'none'",
+            "base-uri 'none'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        ].join('; '),
+    });
+    if (BASE_URL.startsWith('https://')) {
+        res.set('Strict-Transport-Security', 'max-age=15552000');
+    }
+    next();
+}
+
+function resolveSessionSecret() {
+    if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+    // Kein fest eingebautes Default-Secret mehr: Mit einem öffentlich bekannten
+    // Secret könnten Session-Cookies (und damit Identitäten) gefälscht werden.
+    log.warn('SESSION_SECRET is not set — using a random per-process secret. Logins stay valid only until the next restart.');
+    return crypto.randomBytes(48).toString('hex');
+}
+
+/**
+ * @param {import('discord.js').Client} client
+ * @param {{ routers?: import('express').Router[], tls?: { certFile: string, keyFile: string }, trustProxy?: number }} [options]
+ */
+function startTranscriptServer(client, options = {}) {
     const app = express();
     app.disable('x-powered-by');
-    app.set('trust proxy', 1);
+    app.set('trust proxy', options.trustProxy ?? 1);
 
-    const sessionSecret = process.env.SESSION_SECRET || 'wintercraft-dev-secret-please-change-in-production';
-    if (!process.env.SESSION_SECRET) {
-        console.warn('SESSION_SECRET is not set — please configure a random, secret value in your .env file!');
-    }
+    // Interactions-Endpoint & Health-Routen zuerst: brauchen weder Cookies noch Sessions.
+    for (const router of options.routers || []) app.use(router);
 
+    const sessionSecret = resolveSessionSecret();
+    const secureCookies = BASE_URL.startsWith('https://');
+
+    app.use(securityHeaders);
     app.use(cookieParser(sessionSecret));
     app.use(cookieSession({
         name: 'wc_session',
         keys: [sessionSecret],
         maxAge: 7 * 24 * 60 * 60 * 1000,
         sameSite: 'lax',
+        httpOnly: true,
+        secure: secureCookies,
     }));
 
     app.use(buildAuthRouter());
@@ -129,21 +180,41 @@ function startTranscriptServer(client) {
         res.download(file, `transcript-${id}.txt`);
     });
 
-    const server = app.listen(PORT, () => {
-        console.log(`Web server is running on port ${PORT} (${BASE_URL})`);
+    // Fehlerbehandlung ohne interne Details nach außen.
+    // eslint-disable-next-line no-unused-vars
+    app.use((error, req, res, next) => {
+        if (error?.type === 'entity.too.large') {
+            return res.status(413).type('text/plain').send('Payload too large.');
+        }
+        log.error('Unhandled web error', { path: req.path, err: error });
+        if (!res.headersSent) res.status(500).type('text/plain').send('Internal server error.');
+    });
+
+    const tls = options.tls;
+    const server = tls?.certFile && tls?.keyFile
+        ? https.createServer({ cert: fs.readFileSync(tls.certFile), key: fs.readFileSync(tls.keyFile) }, app)
+        : http.createServer(app);
+
+    // Schutz vor hängenden Verbindungen (Slowloris).
+    server.headersTimeout = 20_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 65_000;
+
+    server.listen(options.port ?? PORT, () => {
+        log.info(`Web server is running on port ${server.address().port} (${BASE_URL})`, { https: Boolean(tls?.certFile) });
         if (!process.env.PUBLIC_URL) {
-            console.warn('PUBLIC_URL is not set — links will only work locally on this machine! Set PUBLIC_URL in your .env file to an externally accessible address.');
+            log.warn('PUBLIC_URL is not set — links will only work locally on this machine! Set PUBLIC_URL in your .env file to an externally accessible address.');
         }
         if (!process.env.DISCORD_CLIENT_ID || !process.env.DISCORD_CLIENT_SECRET) {
-            console.warn('DISCORD_CLIENT_ID/DISCORD_CLIENT_SECRET are missing — Discord login will only work once both are configured in the .env file.');
+            log.warn('DISCORD_CLIENT_ID/DISCORD_CLIENT_SECRET are missing — Discord login will only work once both are configured in the .env file.');
         }
     });
 
     server.on('error', (error) => {
-        console.error('Failed to start the web server:', error.message);
+        log.error('Failed to start the web server', { err: error });
     });
 
     return server;
 }
 
-module.exports = { startTranscriptServer };
+module.exports = { startTranscriptServer, securityHeaders };

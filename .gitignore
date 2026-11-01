@@ -1,0 +1,25 @@
+# Abhängigkeiten
+node_modules/
+
+# Secrets – niemals committen
+.env
+.env.*
+!.env.example
+
+# Laufzeitdaten (Datenbank, Transkripte, Backups, Startchronik)
+data/
+
+# TLS-Schlüssel (falls lokal abgelegt)
+*.pem
+*.key
+
+# Logs & Diagnose
+logs/
+*.log
+npm-debug.log*
+
+# Editor/OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

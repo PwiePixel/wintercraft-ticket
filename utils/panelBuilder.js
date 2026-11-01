@@ -85,6 +85,18 @@ function deleteDraft(id) {
     drafts.delete(id);
 }
 
+/** Entfernt abgelaufene Entwürfe (verhindert langsames Anwachsen des Speichers). */
+function pruneExpiredDrafts(now = Date.now()) {
+    let removed = 0;
+    for (const [id, draft] of drafts) {
+        if (now - draft.createdAt > DRAFT_TTL) {
+            drafts.delete(id);
+            removed++;
+        }
+    }
+    return removed;
+}
+
 function addCategory(draft, { name, description, emoji, questions = [] }) {
     draft.categories.push({
         id: shortId(),
@@ -416,6 +428,7 @@ module.exports = {
     loadPanelIntoDraft,
     getDraft,
     deleteDraft,
+    pruneExpiredDrafts,
     addCategory,
     removeLastCategory,
     assignPendingCategoryRoles,
