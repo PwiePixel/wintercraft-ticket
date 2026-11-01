@@ -4,23 +4,34 @@
 # =============================================================================
 # Wintercraft Ticket-Bot – automatische Installation und Aktualisierung
 #
-# Installation (Linux-Server mit systemd, z. B. Ubuntu/Debian):
-#   curl -fsSL https://raw.githubusercontent.com/PwiePixel/wintercraft-ticket/main/install.sh -o install.sh
+# Installation (Linux-Server mit systemd, z. B. Ubuntu/Debian) – siehe DEPLOYMENT.md:
 #   sudo bash install.sh
+# Das Repository ist privat: Der Installer richtet dafür einen Deploy-Key ein
+# (SSH-Schlüssel nur für dieses Repository, nur Lesezugriff).
 #
 # Aktualisieren:   sudo bash /opt/wintercraft-ticket/install.sh --update
 # Hilfe:           bash install.sh --help
 #
 # Fragt nur das Nötigste ab (Bot-Token, optional Domain, Client-Secret und alte
 # Daten). Alles andere richtet das Script selbst ein: Node.js, Programmcode,
-# Abhängigkeiten, Dienstbenutzer, .env mit zufälligen Secrets, HTTPS (Caddy),
-# Autostart (systemd) und Übernahme der alten Datenbank.
+# Abhängigkeiten, Dienstbenutzer, .env mit zufälligen Secrets, HTTPS (Cloudflare
+# Tunnel oder Caddy), Autostart (systemd) und Übernahme der alten Datenbank.
 # Tokens und Secrets werden nie angezeigt oder in Logs geschrieben.
 # =============================================================================
 set -Eeuo pipefail
-export GIT_TERMINAL_PROMPT=0   # git soll nie nach Zugangsdaten fragen (öffentliches Repository)
+export GIT_TERMINAL_PROMPT=0   # git soll nie interaktiv nach Zugangsdaten fragen
 
-REPO_URL="${WCT_REPO:-https://github.com/PwiePixel/wintercraft-ticket.git}"
+REPO_SLUG="PwiePixel/wintercraft-ticket"
+REPO_URL="${WCT_REPO:-}"        # leer = automatisch: HTTPS (öffentlich) oder SSH mit Deploy-Key (privat)
+REPO_HTTPS="${WCT_REPO_HTTPS:-https://github.com/$REPO_SLUG.git}"
+REPO_SSH="${WCT_REPO_SSH:-git@github.com:$REPO_SLUG.git}"
+DEPLOY_KEY="${WCT_DEPLOY_KEY:-/root/.ssh/wintercraft_deploy}"
+KNOWN_HOSTS="${WCT_KNOWN_HOSTS:-/root/.ssh/wintercraft_known_hosts}"
+SSH_HOSTKEY_OPT="-o StrictHostKeyChecking=yes"
+GITHUB_META_URL="${WCT_GITHUB_META:-https://api.github.com/meta}"
+CF_ETC="${WCT_CF_ETC:-/etc/cloudflared}"
+CF_CERT="${WCT_CF_CERT:-/root/.cloudflared/cert.pem}"
+TUNNEL_UNIT="wintercraft-tunnel"
 DEFAULT_DIR="/opt/wintercraft-ticket"
 SERVICE_NAME="wintercraft-ticket"
 SERVICE_USER="wintercraft"
@@ -48,7 +59,9 @@ PREVIOUS_COMMIT=""
 NEW_TOKEN=""
 PUBLIC_URL=""
 DOMAIN=""
-USE_CADDY=0
+HTTPS_MODE="none"       # none | caddy | tunnel
+TUNNEL_NAME=""
+TUNNEL_CHANGED=0
 PORT=3000
 declare -A DISCORD=()
 declare -A HAVE=()
@@ -130,9 +143,10 @@ Optionen:
   -h, --help           Diese Hilfe
 
 Umgebungsvariablen für --non-interactive:
-  WCT_TOKEN, WCT_DOMAIN, WCT_PUBLIC_URL, WCT_HTTPS=caddy|none, WCT_CLIENT_SECRET,
+  WCT_TOKEN, WCT_DOMAIN, WCT_PUBLIC_URL, WCT_HTTPS=cloudflare|caddy|none, WCT_CLIENT_SECRET,
   WCT_LOOKUP_URL, WCT_LOOKUP_KEY, WCT_HTTP_INTERACTIONS=1, WCT_IMPORT, WCT_IMPORT_OVERWRITE=1,
-  WCT_STOP_OLD=1, WCT_DIR, WCT_BRANCH, WCT_REPO
+  WCT_STOP_OLD=1, WCT_CF_OVERWRITE_DNS=1, WCT_TUNNEL_NAME, WCT_DIR, WCT_BRANCH, WCT_REPO
+  (Cloudflare Tunnel ohne Rückfragen: die einmalige Anmeldung /root/.cloudflared/cert.pem muss vorhanden sein)
 EOF
 }
 
@@ -235,13 +249,104 @@ stop_service_if_running() {
     fi
 }
 
+# --- Zugriff auf das (private) Repository -------------------------------------
+git_ssh_command() {
+    printf 'ssh -i %s -o IdentitiesOnly=yes -o ConnectTimeout=15 -o UserKnownHostsFile=%s %s' "$DEPLOY_KEY" "$KNOWN_HOSTS" "$SSH_HOSTKEY_OPT"
+}
+
+ensure_ssh_client() {
+    command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && return 0
+    [ "$PKG" = apt ] || die "Bitte zuerst den SSH-Client installieren (Paket openssh-client)."
+    run apt-get update -qq
+    run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client
+}
+
+# GitHubs Server-Schlüssel aus der offiziellen API (über HTTPS geprüft) – schützt vor gefälschten Servern.
+ensure_known_hosts() {
+    if [ -s "$KNOWN_HOSTS" ]; then SSH_HOSTKEY_OPT="-o StrictHostKeyChecking=yes"; return 0; fi
+    local keys
+    keys=$(curl -fsSL --max-time 20 "$GITHUB_META_URL" 2>/dev/null | node -e '
+        let raw = ""; process.stdin.on("data", d => { raw += d; }).on("end", () => {
+            try { for (const key of JSON.parse(raw).ssh_keys || []) console.log("github.com " + key); } catch { /* leer = Fallback */ }
+        });' 2>/dev/null || true)
+    if [ -n "$keys" ]; then
+        if [ "$DRY_RUN" != 1 ]; then
+            install -d -m 0700 "$(dirname "$KNOWN_HOSTS")"
+            printf '%s\n' "$keys" > "$KNOWN_HOSTS"
+            chmod 644 "$KNOWN_HOSTS"
+        fi
+        SSH_HOSTKEY_OPT="-o StrictHostKeyChecking=yes"
+    else
+        warn "GitHub-Serverschlüssel konnten nicht abgerufen werden – er wird beim ersten Verbinden gespeichert."
+        SSH_HOSTKEY_OPT="-o StrictHostKeyChecking=accept-new"
+    fi
+}
+
+show_deploy_key_help() {
+    info ""
+    info "${B}Das Repository ist privat. Dieser Server braucht einmalig einen Lese-Schlüssel (Deploy-Key):${N}"
+    info "  1. Öffnen:  https://github.com/$REPO_SLUG/settings/keys/new"
+    info "  2. Title:   $(hostname -s 2>/dev/null || echo server)"
+    info "     Key:     die folgende Zeile komplett kopieren und einfügen"
+    info "  3. „Allow write access“ NICHT anhaken → „Add key“"
+    info ""
+    printf '%s\n\n' "$(cat "$DEPLOY_KEY.pub")"
+}
+
+# Legt fest, wie der Code geholt wird: öffentlich per HTTPS, sonst SSH mit Deploy-Key.
+ensure_repo_access() {
+    if [ -n "$REPO_URL" ]; then return 0; fi
+    if git ls-remote --heads "$REPO_HTTPS" >/dev/null 2>&1; then
+        REPO_URL=$REPO_HTTPS
+        return 0
+    fi
+    REPO_URL=$REPO_SSH
+    ensure_ssh_client
+    ensure_known_hosts
+    if [ ! -f "$DEPLOY_KEY" ]; then
+        run install -d -m 0700 "$(dirname "$DEPLOY_KEY")"
+        run ssh-keygen -q -t ed25519 -N "" -C "wintercraft-ticket@$(hostname -s 2>/dev/null || echo server)" -f "$DEPLOY_KEY"
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        info "[Probelauf] Zugriff über Deploy-Key $DEPLOY_KEY auf $REPO_SSH"
+        return 0
+    fi
+    export GIT_SSH_COMMAND
+    GIT_SSH_COMMAND=$(git_ssh_command)
+    local tries=0
+    until git ls-remote --heads "$REPO_SSH" >/dev/null 2>&1; do
+        show_deploy_key_help
+        [ "$INTERACTIVE" = 1 ] || die "Kein Zugriff auf das private Repository – Deploy-Key wie oben beschrieben eintragen und erneut starten."
+        [ "$tries" -gt 0 ] && warn "Noch kein Zugriff – ist der Schlüssel gespeichert (ohne Schreibrecht ist richtig)?"
+        tries=$((tries + 1))
+        [ "$tries" -le 10 ] || die "Kein Zugriff auf das Repository."
+        pause "Schlüssel eingetragen? Dann Enter drücken … "
+    done
+    ok "Zugriff auf das private Repository eingerichtet (Deploy-Key, nur Lesen)"
+}
+
+# Bestehende Kopie: Deploy-Key für Updates hinterlegen (z. B. nach manuellem "git clone").
+configure_checkout_access() {
+    local origin
+    origin=$(git_in remote get-url origin 2>/dev/null || true)
+    case "$origin" in
+        git@github.com:*|ssh://git@github.com/*)
+            if [ -f "$DEPLOY_KEY" ] && [ -z "$(git_in config --get core.sshCommand 2>/dev/null || true)" ]; then
+                ensure_known_hosts
+                run git_in config core.sshCommand "$(git_ssh_command)"
+            fi ;;
+    esac
+}
+
 clone_fresh() {
+    ensure_repo_access
     info "Lade den Programmcode (Branch $BRANCH) …"
     run install -d -m 0755 "$(dirname "$INSTALL_DIR")"
     if ! run git clone --quiet --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"; then
-        die "Herunterladen fehlgeschlagen. Ist das Repository öffentlich und gibt es den Branch '$BRANCH'?"
+        die "Herunterladen fehlgeschlagen. Gibt es den Branch '$BRANCH'?"
     fi
     [ "$DRY_RUN" = 1 ] && die "Probelauf beendet: Für die weiteren Schritte wird der Programmcode benötigt."
+    if [ "$REPO_URL" = "$REPO_SSH" ]; then git_in config core.sshCommand "$(git_ssh_command)"; fi
     ok "Programmcode geladen: $INSTALL_DIR"
 }
 
@@ -268,7 +373,20 @@ update_checkout() {
         fi
     fi
     PREVIOUS_COMMIT=$(git_in rev-parse HEAD)
-    run git_in fetch --quiet origin "$BRANCH" || die "Aktualisierung konnte nicht geladen werden (Netzwerk? Branch '$BRANCH'?)."
+    configure_checkout_access
+    if ! run git_in fetch --quiet origin "$BRANCH"; then
+        # HTTPS ohne Anmeldung reicht bei einem privaten Repository nicht → auf Deploy-Key umstellen.
+        if [[ "$(git_in remote get-url origin 2>/dev/null)" == https://github.com/* ]]; then
+            warn "Kein Zugriff ohne Anmeldung – das Repository ist privat. Richte den Deploy-Key ein."
+            REPO_URL=""
+            ensure_repo_access
+            run git_in remote set-url origin "$REPO_URL"
+            if [ "$REPO_URL" = "$REPO_SSH" ]; then run git_in config core.sshCommand "$(git_ssh_command)"; fi
+            run git_in fetch --quiet origin "$BRANCH" || die "Aktualisierung konnte nicht geladen werden."
+        else
+            die "Aktualisierung konnte nicht geladen werden (Netzwerk? Deploy-Key? Branch '$BRANCH'?)."
+        fi
+    fi
     # Vor jeder Änderung prüfen, ob der Ziel-Stand diesen Installer enthält – sonst nichts anfassen.
     if [ "$DRY_RUN" != 1 ] && ! git_in cat-file -e "origin/$BRANCH:scripts/install-helper.js" 2>/dev/null; then
         die "Der Stand im Branch '$BRANCH' enthält den Installer noch nicht – es wurde nichts verändert. Erst den Pull Request mergen oder --branch <name> angeben."
@@ -289,6 +407,7 @@ ensure_code() {
         if [ "$MODE" = update ]; then
             update_checkout
         else
+            configure_checkout_access
             git_in fetch --quiet origin "$BRANCH" 2>/dev/null || true
             if [ -n "$(git_in rev-list "HEAD..origin/$BRANCH" 2>/dev/null)" ] && confirm "Es gibt eine neuere Version – jetzt aktualisieren?" j; then
                 update_checkout
@@ -304,11 +423,12 @@ ensure_code() {
         clone_fresh
     fi
     [ -f "$INSTALL_DIR/scripts/install-helper.js" ] || \
-        die "Der Stand im Branch '$BRANCH' enthält den Installer noch nicht. Erst den Pull Request mergen oder --branch feature/bot-modernisierung angeben."
+        die "Der Stand im Branch '$BRANCH' enthält den Installer noch nicht. Erst den Pull Request mergen oder --branch <name> angeben."
 }
 
 # --- Schritt: Abhängigkeiten und Benutzer -----------------------------------
 install_deps() {
+    if [ "${WCT_SKIP_NPM:-0}" = 1 ]; then warn "Abhängigkeiten übersprungen (WCT_SKIP_NPM=1)"; return 0; fi
     info "Installiere Abhängigkeiten (npm ci) – das dauert etwa eine Minute …"
     if [ "$DRY_RUN" = 1 ]; then
         run npm ci --omit=dev --no-audit --no-fund
@@ -518,7 +638,7 @@ domain_from_url() { # https://tickets.example.de → tickets.example.de (IP-Adre
 }
 
 choose_public_url() {
-    local current current_domain ip https_mode=${WCT_HTTPS:-}
+    local current current_domain ip
     PORT=$(env_get TRANSCRIPT_PORT); PORT=${PORT:-3000}
     current=$(env_get PUBLIC_URL)
     current_domain=$(domain_from_url "$current")
@@ -530,7 +650,7 @@ choose_public_url() {
         DOMAIN=${WCT_DOMAIN:-}
         if [ -z "$DOMAIN" ] && [ "$INTERACTIVE" = 1 ] && { [ -z "$current" ] || [ "$RECONFIGURE" = 1 ]; }; then
             info "Domain für Transkript-Links und Login, z. B. tickets.deine-domain.de"
-            info "(muss per DNS auf diesen Server zeigen – Enter = ohne Domain, Zugriff über die IP-Adresse)"
+            info "(mit Cloudflare Tunnel setzt der Installer den DNS-Eintrag selbst – Enter = ohne Domain, Zugriff über die IP-Adresse)"
             while true; do
                 ask DOMAIN "Domain" "$current_domain"
                 DOMAIN=${DOMAIN#http://}; DOMAIN=${DOMAIN#https://}; DOMAIN=${DOMAIN%%/*}
@@ -552,17 +672,40 @@ choose_public_url() {
         fi
     fi
 
-    if [ -n "$DOMAIN" ] && [[ "$PUBLIC_URL" == https://* ]]; then
-        case "$https_mode" in
-            caddy) USE_CADDY=1 ;;
-            none) USE_CADDY=0 ;;
-            *) if [ "$MODE" = update ] && [ -z "$https_mode" ]; then
-                   USE_CADDY=0   # bei Updates HTTPS-Einrichtung nicht anfassen
-               elif confirm "HTTPS für $DOMAIN automatisch einrichten (Caddy, kostenlose Let's-Encrypt-Zertifikate)?" j; then
-                   USE_CADDY=1
-               fi ;;
-        esac
+    choose_https_mode
+}
+
+detect_existing_https() { # bisherige HTTPS-Einrichtung (für Updates)
+    if [ -f "/etc/systemd/system/$TUNNEL_UNIT.service" ] || [ -f "$CF_ETC/$SERVICE_NAME.yml" ]; then
+        printf 'tunnel'
+    elif [ -n "$DOMAIN" ] && [ -f /etc/caddy/Caddyfile ] && grep -qE "^${DOMAIN//./\\.}[[:space:]]*\{" /etc/caddy/Caddyfile; then
+        printf 'caddy'
+    else
+        printf 'none'
     fi
+}
+
+choose_https_mode() {
+    local choice default=1 existing
+    case "${WCT_HTTPS:-}" in
+        cloudflare|tunnel) HTTPS_MODE=tunnel; return ;;
+        caddy) HTTPS_MODE=caddy; return ;;
+        none) HTTPS_MODE=none; return ;;
+    esac
+    if [ -z "$DOMAIN" ] || [[ "$PUBLIC_URL" != https://* ]]; then HTTPS_MODE=none; return; fi
+    existing=$(detect_existing_https)
+    if [ "$MODE" = update ] || [ "$INTERACTIVE" != 1 ]; then HTTPS_MODE=$existing; return; fi
+    case "$existing" in caddy) default=2 ;; esac
+    info "Wie soll https://$DOMAIN erreichbar werden?"
+    info "  1) Cloudflare Tunnel – Domain liegt bei Cloudflare, keine offenen Ports nötig (empfohlen)"
+    info "  2) Caddy – eigenes Let's-Encrypt-Zertifikat; Domain zeigt auf diesen Server, Ports 80/443 offen"
+    info "  3) selbst einrichten bzw. später"
+    ask choice "Auswahl" "$default"
+    case "$choice" in
+        1) HTTPS_MODE=tunnel ;;
+        2) HTTPS_MODE=caddy ;;
+        *) HTTPS_MODE=none ;;
+    esac
 }
 
 ask_optional_settings() {
@@ -579,7 +722,7 @@ ask_optional_settings() {
         ask_secret LOOKUP_KEY "API-Key (bleibt unsichtbar)"
     fi
     HTTP_INTERACTIONS=${WCT_HTTP_INTERACTIONS:-}
-    if [ -z "$HTTP_INTERACTIONS" ] && [ "$INTERACTIVE" = 1 ] && [ "$USE_CADDY" = 1 ] && [ "${HAVE[DISCORD_PUBLIC_KEY]:-empty}" != set ] \
+    if [ -z "$HTTP_INTERACTIONS" ] && [ "$INTERACTIVE" = 1 ] && [ "$HTTPS_MODE" != none ] && [ "${HAVE[DISCORD_PUBLIC_KEY]:-empty}" != set ] \
         && confirm "HTTP-Interactions aktivieren? (optional; danach URL im Developer Portal eintragen, siehe INTERACTIONS.md)" n; then
         HTTP_INTERACTIONS=1
     fi
@@ -602,7 +745,8 @@ write_env() {
         [ -n "${LOOKUP_URL:-}" ] && export WCT_ENV_USER_LOOKUP_API_BASE_URL="$LOOKUP_URL"
         [ -n "${LOOKUP_KEY:-}" ] && export WCT_ENV_USER_LOOKUP_API_KEY="$LOOKUP_KEY"
         if [ "${HTTP_INTERACTIONS:-}" = 1 ] && [ -n "${DISCORD[verifyKey]:-}" ]; then export WCT_ENV_DISCORD_PUBLIC_KEY="${DISCORD[verifyKey]}"; fi
-        if [ "$USE_CADDY" = 1 ]; then
+        if [ "$HTTPS_MODE" = caddy ] || [ "$HTTPS_MODE" = tunnel ]; then
+            # Nur über Caddy bzw. den Tunnel erreichbar – kein offener Port nötig.
             export WCT_ENV_WEB_HOST=127.0.0.1 WCT_ENV_WEB_TRUST_PROXY_HOPS=1
         elif [ "$MODE" = install ] && [ -z "$DOMAIN" ]; then
             export WCT_ENV_WEB_HOST='' WCT_ENV_WEB_TRUST_PROXY_HOPS=0
@@ -627,7 +771,19 @@ port_owner() { # Prozessname, der auf dem Port lauscht (leer = frei oder nicht f
 }
 
 setup_https() {
-    [ "$USE_CADDY" = 1 ] || { [ -n "$DOMAIN" ] || info "Ohne Domain: Transkript-Links laufen über $PUBLIC_URL (ohne HTTPS)."; return 0; }
+    case "$HTTPS_MODE" in
+        tunnel) setup_tunnel ;;
+        caddy) setup_caddy ;;
+        *)
+            if [ -z "$DOMAIN" ]; then
+                info "Ohne Domain: Transkript-Links laufen über $PUBLIC_URL (ohne HTTPS)."
+            else
+                info "HTTPS wird nicht automatisch eingerichtet – Ziel für deinen Proxy: http://127.0.0.1:$PORT (Vorlagen in $INSTALL_DIR/deploy)."
+            fi ;;
+    esac
+}
+
+setup_caddy() {
     local owner80 owner443 caddyfile=/etc/caddy/Caddyfile block
     owner80=$(port_owner 80); owner443=$(port_owner 443)
     if { [ -n "$owner80" ] && [ "$owner80" != caddy ]; } || { [ -n "$owner443" ] && [ "$owner443" != caddy ]; }; then
@@ -682,6 +838,194 @@ setup_https() {
     else
         warn "$DOMAIN ist im DNS (noch) nicht eingetragen – Caddy holt das Zertifikat, sobald die Domain auf diesen Server zeigt."
     fi
+}
+
+# --- Cloudflare Tunnel ----------------------------------------------------------
+cf() { TUNNEL_ORIGIN_CERT="$CF_CERT" cloudflared "$@"; }
+
+tunnel_name() { # wintercraft-ticket-<rechnername>
+    local host
+    host=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n-' '-' | sed 's/^-*//; s/-*$//')
+    printf 'wintercraft-ticket-%s' "${host:-server}"
+}
+
+ensure_cloudflared() {
+    command -v cloudflared >/dev/null 2>&1 && return 0
+    [ "$PKG" = apt ] || die "cloudflared bitte selbst installieren: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+    info "Installiere cloudflared (offizielles Cloudflare-Paketarchiv) …"
+    run install -d -m 0755 /usr/share/keyrings
+    run_sh "curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg"
+    run_sh "echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list"
+    if ! { run apt-get update -qq && run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cloudflared; }; then
+        # Fallback: offizielles Paket aus den GitHub-Releases von Cloudflare
+        warn "Paketarchiv nicht nutzbar – lade das offizielle cloudflared-Paket von GitHub …"
+        run rm -f /etc/apt/sources.list.d/cloudflared.list
+        local arch tmp
+        arch=$(dpkg --print-architecture)
+        tmp=$(mktemp -d)
+        run curl -fsSL -o "$tmp/cloudflared.deb" "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch.deb"
+        run dpkg -i "$tmp/cloudflared.deb"
+        rm -rf "$tmp"
+    fi
+    [ "$DRY_RUN" = 1 ] || command -v cloudflared >/dev/null 2>&1 || die "cloudflared konnte nicht installiert werden."
+}
+
+ensure_cloudflare_login() {
+    [ -s "$CF_CERT" ] && return 0
+    if [ "$DRY_RUN" = 1 ]; then info "[Probelauf] cloudflared tunnel login (Domain im Browser bestätigen)"; return 0; fi
+    [ "$INTERACTIVE" = 1 ] || die "Für den Cloudflare Tunnel fehlt die Anmeldung bei Cloudflare ($CF_CERT) – einmal interaktiv ausführen."
+    info ""
+    info "${B}Einmalige Anmeldung bei Cloudflare:${N}"
+    info "  1. Den Link, der gleich erscheint, im Browser öffnen (auch am PC oder Handy)"
+    info "  2. Bei Cloudflare anmelden und die Domain wählen, zu der $DOMAIN gehört → „Authorize“"
+    info "  Danach geht es hier automatisch weiter."
+    install -d -m 0700 "$(dirname "$CF_CERT")"
+    HOME="$(dirname "$(dirname "$CF_CERT")")" cloudflared tunnel login || die "Cloudflare-Anmeldung fehlgeschlagen oder abgebrochen."
+    [ -s "$CF_CERT" ] || die "Keine Cloudflare-Anmeldung gefunden ($CF_CERT)."
+    chmod 600 "$CF_CERT"
+    ok "Bei Cloudflare angemeldet"
+}
+
+write_tunnel_config() { # <datei> <tunnel-id> <zugangsdaten>
+    local tmp
+    tmp=$(mktemp)
+    cat > "$tmp" <<CONFIG
+# Cloudflare Tunnel für den Wintercraft Ticket-Bot (eingerichtet von install.sh)
+tunnel: $2
+credentials-file: $3
+ingress:
+  # Interne Endpunkte nicht über den Tunnel ausliefern
+  - hostname: $DOMAIN
+    path: "^/(metrics|status)(/.*)?\$"
+    service: http_status:404
+  - hostname: $DOMAIN
+    service: http://127.0.0.1:$PORT
+  - service: http_status:404
+CONFIG
+    if [ -f "$1" ] && cmp -s "$tmp" "$1"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    install -m 0644 "$tmp" "$1"
+    rm -f "$tmp"
+    TUNNEL_CHANGED=1
+}
+
+route_tunnel_dns() {
+    local out rc=0
+    out=$(cf tunnel route dns "$TUNNEL_NAME" "$DOMAIN" 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        ok "DNS: $DOMAIN → Tunnel $TUNNEL_NAME"
+        return 0
+    fi
+    if printf '%s' "$out" | grep -qi 'already exists'; then
+        warn "Für $DOMAIN gibt es schon einen DNS-Eintrag (z. B. eine IP-Adresse oder einen anderen Tunnel)."
+        # Ohne Rückfragen nur mit ausdrücklicher Erlaubnis – ein bestehender Eintrag wird ersetzt.
+        if [ "${WCT_CF_OVERWRITE_DNS:-0}" = 1 ] || { [ "$INTERACTIVE" = 1 ] && confirm "DNS-Eintrag für $DOMAIN auf den neuen Tunnel umstellen?" j; }; then
+            out=$(cf tunnel route dns --overwrite-dns "$TUNNEL_NAME" "$DOMAIN" 2>&1) || die "DNS-Eintrag konnte nicht umgestellt werden: $out"
+            ok "DNS: $DOMAIN → Tunnel $TUNNEL_NAME (bisherigen Eintrag ersetzt)"
+        else
+            warn "DNS nicht geändert – $DOMAIN zeigt noch nicht auf den Tunnel (ohne Rückfragen: WCT_CF_OVERWRITE_DNS=1)."
+        fi
+        return 0
+    fi
+    die "DNS-Eintrag für $DOMAIN konnte nicht gesetzt werden – gehört die Domain zum angemeldeten Cloudflare-Konto? ($out)"
+}
+
+write_tunnel_unit() { # <config>
+    local unit="/etc/systemd/system/$TUNNEL_UNIT.service" bin tmp
+    if [ "$USE_SERVICE" != 1 ]; then
+        warn "Kein systemd – Tunnel manuell starten: cloudflared --no-autoupdate --config $1 tunnel run"
+        return 0
+    fi
+    bin=$(command -v cloudflared)
+    tmp=$(mktemp)
+    cat > "$tmp" <<UNIT
+# Cloudflare Tunnel für den Wintercraft Ticket-Bot (eingerichtet von install.sh)
+[Unit]
+Description=Cloudflare Tunnel für den Wintercraft Ticket-Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+TimeoutStartSec=0
+ExecStart=$bin --no-autoupdate --config $1 tunnel run
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    if ! { [ -f "$unit" ] && cmp -s "$tmp" "$unit"; }; then
+        install -m 0644 "$tmp" "$unit"
+        systemctl daemon-reload
+        TUNNEL_CHANGED=1
+    fi
+    rm -f "$tmp"
+    systemctl enable --quiet "$TUNNEL_UNIT"
+    if [ "$TUNNEL_CHANGED" = 1 ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi
+    ok "Tunnel-Dienst läuft: $TUNNEL_UNIT (startet nach einem Server-Neustart automatisch)"
+}
+
+cleanup_old_tunnels() { # <tunnel-liste als JSON>
+    local old=() name
+    mapfile -t old < <(printf '%s' "$1" | helper old-tunnels "$TUNNEL_NAME")
+    [ ${#old[@]} -gt 0 ] || return 0
+    warn "Ältere, nicht verbundene Tunnel dieses Bots: ${old[*]}"
+    confirm "Diese alten Tunnel bei Cloudflare löschen?" n || return 0
+    for name in "${old[@]}"; do
+        if cf tunnel delete "$name" >/dev/null 2>&1; then ok "Tunnel $name gelöscht"; else warn "Tunnel $name konnte nicht gelöscht werden"; fi
+    done
+}
+
+setup_tunnel() {
+    local config="$CF_ETC/$SERVICE_NAME.yml" creds="$CF_ETC/$SERVICE_NAME.json" list id
+    TUNNEL_NAME=${WCT_TUNNEL_NAME:-$(tunnel_name)}
+    TUNNEL_CHANGED=0
+    ensure_cloudflared
+    ensure_cloudflare_login
+    if [ "$DRY_RUN" = 1 ]; then
+        info "[Probelauf] Tunnel '$TUNNEL_NAME': $DOMAIN → http://127.0.0.1:$PORT, DNS-Eintrag, Dienst $TUNNEL_UNIT"
+        return 0
+    fi
+    install -d -m 0755 "$CF_ETC"
+    list=$(cf tunnel list -o json 2>/dev/null) || die "Tunnel-Liste konnte nicht abgerufen werden (Cloudflare-Anmeldung gültig?)."
+    id=$(printf '%s' "$list" | helper tunnel-id "$TUNNEL_NAME")
+    if [ -z "$id" ]; then
+        if [ -f "$creds" ]; then mv -f "$creds" "$creds.alt-$(date +%Y%m%d-%H%M%S)"; fi
+        cf tunnel create --credentials-file "$creds" "$TUNNEL_NAME" >/dev/null 2>&1 || die "Tunnel '$TUNNEL_NAME' konnte nicht angelegt werden."
+        id=$(cf tunnel list -o json 2>/dev/null | helper tunnel-id "$TUNNEL_NAME")
+        [ -n "$id" ] || die "Der neue Tunnel wurde nicht gefunden."
+        TUNNEL_CHANGED=1
+        ok "Cloudflare Tunnel angelegt: $TUNNEL_NAME"
+    else
+        if [ ! -s "$creds" ] || ! grep -q "$id" "$creds"; then
+            cf tunnel token --cred-file "$creds" "$TUNNEL_NAME" >/dev/null 2>&1 || die "Zugangsdaten für Tunnel '$TUNNEL_NAME' konnten nicht geladen werden."
+            TUNNEL_CHANGED=1
+        fi
+        ok "Cloudflare Tunnel vorhanden: $TUNNEL_NAME"
+    fi
+    chmod 600 "$creds"
+    write_tunnel_config "$config" "$id" "$creds"
+    cf tunnel --config "$config" ingress validate >/dev/null 2>&1 || die "Tunnel-Konfiguration ungültig: $config"
+    route_tunnel_dns
+    write_tunnel_unit "$config"
+    cleanup_old_tunnels "$list"
+}
+
+check_public_url() { # nach dem Start: von außen erreichbar?
+    [ "$HTTPS_MODE" = tunnel ] || [ "$HTTPS_MODE" = caddy ] || return 0
+    [ "$DRY_RUN" = 1 ] && return 0
+    local i
+    for i in $(seq 1 15); do
+        if curl -fsS -o /dev/null --max-time 5 "$PUBLIC_URL/healthz" 2>/dev/null; then
+            ok "Von außen erreichbar: $PUBLIC_URL"
+            return 0
+        fi
+        sleep 2
+    done
+    warn "$PUBLIC_URL ist (noch) nicht erreichbar – neue DNS-Einträge können ein paar Minuten brauchen."
 }
 
 # --- Schritt: Dienst -----------------------------------------------------------
@@ -787,7 +1131,7 @@ setup_service() {
     run systemctl enable --quiet "$SERVICE_NAME"
     run systemctl restart "$SERVICE_NAME"
     [ "$DRY_RUN" = 1 ] && return 0
-    wait_ready || STARTED_WITH_PROBLEMS=1
+    if wait_ready; then check_public_url; else STARTED_WITH_PROBLEMS=1; fi
 }
 
 # --- Abschluss -----------------------------------------------------------------
@@ -798,6 +1142,10 @@ summary() {
     info "Bot:             ${DISCORD[bot]:-?}"
     info "Ordner:          $INSTALL_DIR  (Daten: $INSTALL_DIR/data, Einstellungen: $INSTALL_DIR/.env)"
     info "Web/Transkripte: $PUBLIC_URL"
+    case "$HTTPS_MODE" in
+        tunnel) info "HTTPS:           Cloudflare Tunnel '$TUNNEL_NAME' – keine offenen Ports nötig" ;;
+        caddy) info "HTTPS:           Caddy mit Let's-Encrypt-Zertifikat" ;;
+    esac
     if [ -n "$app" ]; then
         info ""
         info "${B}Noch im Discord Developer Portal erledigen${N} (https://discord.com/developers/applications/$app):"
@@ -817,6 +1165,7 @@ summary() {
         info "  Status:        systemctl status $SERVICE_NAME"
         info "  Live-Logs:     journalctl -u $SERVICE_NAME -f"
         info "  Neustart:      systemctl restart $SERVICE_NAME"
+        if [ "$HTTPS_MODE" = tunnel ]; then info "  Tunnel-Logs:   journalctl -u $TUNNEL_UNIT -f"; fi
     fi
     info "  Aktualisieren: sudo bash $INSTALL_DIR/install.sh --update"
     info "  Backup:        cd $INSTALL_DIR && sudo -u $SERVICE_USER npm run db:backup"

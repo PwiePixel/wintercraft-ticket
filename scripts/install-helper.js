@@ -14,6 +14,8 @@
  *                                               Schreibt/ergänzt die .env; Werte über WCT_ENV_<NAME>
  *   check-token [--env <datei>]...              Prüft das Bot-Token bei Discord (Ausgabe: TSV, ohne Token)
  *   invite-url <application-id>                 Einladungslink mit den Rechten, die der Bot braucht
+ *   tunnel-id <name>                            ID eines Cloudflare Tunnels aus "cloudflared tunnel list -o json" (stdin)
+ *   old-tunnels <aktueller-name>                Ältere, nicht verbundene Tunnel dieses Bots (stdin, je Zeile ein Name)
  *
  * Tokens, Secrets und API-Keys werden nie ausgegeben.
  */
@@ -498,6 +500,55 @@ function cmdInviteUrl([applicationId]) {
 }
 
 // ---------------------------------------------------------------------------
+// Cloudflare Tunnel (Ausgabe von "cloudflared tunnel list -o json")
+// ---------------------------------------------------------------------------
+
+const TUNNEL_PREFIX = 'wintercraft-ticket-';
+
+function parseTunnelList(text) {
+    try {
+        const list = JSON.parse(String(text || '').trim() || '[]');
+        return Array.isArray(list) ? list : [];
+    } catch {
+        return [];
+    }
+}
+
+function isDeleted(tunnel) {
+    return Boolean(tunnel.deleted_at) && !String(tunnel.deleted_at).startsWith('0001-');
+}
+
+function tunnelId(list, name) {
+    return list.find(t => t && t.name === name && !isDeleted(t))?.id || '';
+}
+
+function oldTunnels(list, currentName) {
+    return list
+        .filter(t => t && typeof t.name === 'string' && t.name.startsWith(TUNNEL_PREFIX) && t.name !== currentName)
+        .filter(t => !isDeleted(t) && (!Array.isArray(t.connections) || t.connections.length === 0))
+        .map(t => t.name);
+}
+
+function readStdin() {
+    try {
+        return fs.readFileSync(0, 'utf8');
+    } catch {
+        return '';
+    }
+}
+
+function cmdTunnelId([name]) {
+    if (!name) fail('Aufruf: tunnel-id <name> < liste.json', 2);
+    const id = tunnelId(parseTunnelList(readStdin()), name);
+    if (id) console.log(id);
+}
+
+function cmdOldTunnels([currentName]) {
+    if (!currentName) fail('Aufruf: old-tunnels <aktueller-name> < liste.json', 2);
+    for (const name of oldTunnels(parseTunnelList(readStdin()), currentName)) console.log(name);
+}
+
+// ---------------------------------------------------------------------------
 
 const COMMANDS = {
     'inspect-db': cmdInspectDb,
@@ -508,6 +559,8 @@ const COMMANDS = {
     'write-env': cmdWriteEnv,
     'check-token': cmdCheckToken,
     'invite-url': cmdInviteUrl,
+    'tunnel-id': cmdTunnelId,
+    'old-tunnels': cmdOldTunnels,
 };
 
 if (require.main === module) {
@@ -519,4 +572,5 @@ if (require.main === module) {
 
 module.exports = {
     readDb, summarize, findDbFiles, importData, parseEnv, formatValue, renderEnv, buildEnv, checkToken, inviteUrl, INVITE_PERMISSIONS,
+    parseTunnelList, tunnelId, oldTunnels,
 };
