@@ -200,8 +200,8 @@ function startTranscriptServer(client, options = {}) {
     server.requestTimeout = 30_000;
     server.keepAliveTimeout = 65_000;
 
-    server.listen(options.port ?? PORT, () => {
-        log.info(`Web server is running on port ${server.address().port} (${BASE_URL})`, { https: Boolean(tls?.certFile) });
+    server.listen(options.port ?? PORT, options.host, () => {
+        log.info(`Web server is running on port ${server.address().port} (${BASE_URL})`, { https: Boolean(tls?.certFile), host: options.host || 'alle Schnittstellen' });
         if (!process.env.PUBLIC_URL) {
             log.warn('PUBLIC_URL is not set — links will only work locally on this machine! Set PUBLIC_URL in your .env file to an externally accessible address.');
         }
