@@ -2,6 +2,29 @@
 
 Gebaut mit [discord.js v14](https://discord.js.org/) und **Components V2**.
 
+## Betrieb & Architektur
+
+| Dokument | Inhalt |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Schichten (Gateway-Worker, Interaction-API, Queue, REST-Manager, Ticket-System/DB), Entscheidungen zu Redis und Sharding, Skalierungspfad |
+| [BESTANDSAUFNAHME.md](BESTANDSAUFNAHME.md) | Analyse des Ausgangszustands inkl. Ursachen der Rate-Limits |
+| [GATEWAY.md](GATEWAY.md) | Intents, Reconnect/Resume, Startschutz, Gateway-Monitoring |
+| [INTERACTIONS.md](INTERACTIONS.md) | HTTPS-Interactions-Endpoint, Ed25519, 3-Sekunden-Frist, Deduplizierung |
+| [RATE-LIMITS.md](RATE-LIMITS.md) | REST-Optimierungen, 429-Behandlung, Monitoring |
+| [TICKETS.md](TICKETS.md) | Idempotente Ticket-Erstellung, Zustände, Szenarien A–F, Archiv-Jobs |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Installation, Developer-Portal, HTTPS, Autostart (systemd/PM2), Redis, Überwachung |
+| [MIGRATION.md](MIGRATION.md) | Update-Schritte, neue Einstellungen, Rollback, Backups |
+| [LOADTEST-RESULTS.md](LOADTEST-RESULTS.md) | Messergebnisse 10/25/50 gleichzeitige Ticket-Anfragen |
+
+```bash
+npm ci                 # Abhängigkeiten (reproduzierbar über package-lock.json)
+npm start              # Bot starten
+npm test               # automatisierte Tests (ohne Discord)
+npm run loadtest       # Lasttest gegen eine simulierte Discord-API
+npm run commands:sync  # Slash-Commands manuell synchronisieren (--force für Neu-Registrierung)
+npm run db:backup      # Datenbank-Backup
+```
+
 ## Features
 
 ### Ticket-System
@@ -66,6 +89,9 @@ Für **@everyone** ist der Kanal unsichtbar.
   Person in dieser Kategorie bereits eröffnet hat – beides steht in der
   **Kanal-Beschreibung** (zusammen mit Nutzername/-ID) und in der
   Willkommens-Nachricht.
+  Mehrfachklicks erzeugen kein zweites Ticket (siehe `/config ticket-limit`),
+  und ist die Ticket-Kategorie voll (Discord-Limit: 50 Kanäle), legt der Bot
+  automatisch eine **Überlauf-Kategorie** mit denselben Berechtigungen an.
 - **`/ticket move <rolle> [zusätzlich]`** – „Ticket verschieben“: Ändert im
   Nachhinein, welche Team-Rolle für das Ticket zuständig ist. Praktisch, wenn
   sich z. B. ein Community-Ticket als Technik-Thema herausstellt (oder
@@ -372,6 +398,7 @@ Alle Einstellungen werden **pro Server** in `data/db.json` gespeichert.
 | `/config tempvoice-channel` | „Join to Create“-Sprachkanal für das TempVoice-System. |
 | `/config embed-color` | Akzentfarbe für alle Panels & Embeds, z. B. `#3498DB` (Standard). |
 | `/config auto-archive-hours` | Stunden, nach denen ein **weich geschlossenes** Ticket ohne "Erneut öffnen" automatisch **archiviert** (Transkript + Löschen) wird. Standard: **48**. Gilt global für den ganzen Server (nicht pro Kategorie), siehe [🔒 Schließen vs. 🗄️ Archivieren](#-schließen-vs-️-archivieren). |
+| `/config ticket-limit` | Maximale Anzahl gleichzeitig **offener** Tickets pro Nutzer und Kategorie (Standard **1**, `0` = unbegrenzt). Schützt zusammen mit der Mehrfachklick-Sperre vor doppelten Tickets; wer schon ein offenes Ticket hat, bekommt den Link dazu. |
 | `/config reset` | Setzt eine Einstellung zurück. |
 
 Die Lookup-Vollzugriff-Rolle(n) und der Bot-Status haben **kein** eigenes
