@@ -13,12 +13,19 @@
  *    funktioniert die Deduplizierung auch über mehrere Prozesse hinweg.
  */
 
-const { TtlCache } = require('../core/async');
+const { TtlCache, withTimeout } = require('../core/async');
 const { moduleLogger } = require('../core/logger');
 
 const log = moduleLogger('interactions');
 
-function createDeduper({ ttlMs = 15 * 60 * 1000, redis = null, prefix = 'wintercraft' } = {}) {
+/**
+ * Obergrenze für die Redis-Abfrage. Die 3-Sekunden-Frist der Interaction läuft
+ * bereits – ein hängendes Redis darf die Erstantwort nicht blockieren.
+ */
+const DEFAULT_REDIS_TIMEOUT_MS = 300;
+
+function createDeduper({ ttlMs = 15 * 60 * 1000, redis = null, prefix = 'wintercraft', redisTimeoutMs = DEFAULT_REDIS_TIMEOUT_MS } = {}) {
+    let lastWarnAt = 0;
     const local = new TtlCache({ ttlMs, maxSize: 50_000 });
     const pruneTimer = setInterval(() => local.prune(), 60_000);
     pruneTimer.unref();
@@ -33,11 +40,18 @@ function createDeduper({ ttlMs = 15 * 60 * 1000, redis = null, prefix = 'winterc
         local.set(id, Date.now());
         if (redis) {
             try {
-                const result = await redis.set(`${prefix}:interaction:${id}`, '1', 'PX', ttlMs, 'NX');
+                const result = await withTimeout(
+                    redis.set(`${prefix}:interaction:${id}`, '1', 'PX', ttlMs, 'NX'),
+                    redisTimeoutMs,
+                    'Redis antwortet nicht rechtzeitig',
+                );
                 if (result !== 'OK') return false;
             } catch (error) {
-                // Redis nicht erreichbar: lokale Deduplizierung genügt im Einzelprozess.
-                log.warn('Interaction-Deduplizierung über Redis fehlgeschlagen – nutze lokalen Cache', { err: error });
+                // Redis nicht erreichbar oder zu langsam: lokale Deduplizierung genügt im Einzelprozess.
+                if (Date.now() - lastWarnAt > 60_000) {
+                    lastWarnAt = Date.now();
+                    log.warn('Interaction-Deduplizierung über Redis fehlgeschlagen – nutze lokalen Cache', { err: error, timeoutMs: redisTimeoutMs });
+                }
             }
         }
         return true;

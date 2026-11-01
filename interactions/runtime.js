@@ -35,9 +35,12 @@ const { TtlCache } = require('../core/async');
 const log = moduleLogger('interactions');
 
 const CALLBACK_ROUTE = /^\/interactions\/(\d{17,20})\/([^/]+)\/callback$/;
+const WEBHOOK_ORIGINAL_ROUTE = /^\/webhooks\/(\d{17,20})\/([^/]+)\/messages\/(?:%40|@)original$/;
 const RT = InteractionResponseType;
 const TYPE_NAMES = Object.fromEntries(Object.entries(RT).filter(([, v]) => typeof v === 'number').map(([k, v]) => [v, k]));
 const UNKNOWN_INTERACTION = 10062;
+/** Interne Kennung: Die HTTP-Verbindung war vor der Erstantwort bereits geschlossen. */
+const HTTP_CLOSED = 'INTERACTION_HTTP_CLOSED';
 
 const NOT_AVAILABLE_TEXT = '⚠️ Diese Aktion ist nicht (mehr) verfügbar oder konnte nicht verarbeitet werden.';
 const STARTING_TEXT = '⏳ Der Bot startet gerade neu. Bitte versuche es in wenigen Sekunden erneut.';
@@ -81,6 +84,7 @@ class InteractionRuntime {
         this.autoDeferMs = autoDeferMs;
         this.httpExpected = httpExpected;
         this.contexts = new TtlCache({ ttlMs: 15 * 60 * 1000, maxSize: 20_000 });
+        this.byToken = new TtlCache({ ttlMs: 15 * 60 * 1000, maxSize: 20_000 });
         this.installed = false;
         this.lastGatewayWarnAt = 0;
 
@@ -99,7 +103,12 @@ class InteractionRuntime {
         this.inflight = 0;
     }
 
-    /** Fängt Callback-Aufrufe von discord.js ab (einmalig). */
+    /**
+     * Fängt Callback-Aufrufe von discord.js ab (einmalig). Zusätzlich werden
+     * Zugriffe auf "@original" umgeleitet, falls die Runtime eine Komponente
+     * unsichtbar bestätigt hat und der Handler danach eine eigene Antwort
+     * wollte (sonst würde editReply() die Komponenten-Nachricht überschreiben).
+     */
     install() {
         if (this.installed) return;
         this.installed = true;
@@ -114,6 +123,28 @@ class InteractionRuntime {
             }
             return this.originalPost(route, options);
         };
+        for (const method of ['patch', 'get', 'delete']) {
+            const original = rest[method].bind(rest);
+            rest[method] = (route, options) => original(this.redirectRoute(route) || route, options);
+        }
+    }
+
+    /** Liefert die Ersatz-Route für "@original", falls umgeleitet werden muss. */
+    redirectRoute(route) {
+        if (typeof route !== 'string') return null;
+        const match = WEBHOOK_ORIGINAL_ROUTE.exec(route);
+        if (!match) return null;
+        const ctx = this.byToken.get(match[2]);
+        if (!ctx?.redirectOriginal) return null;
+        return Routes.webhookMessage(match[1], match[2], ctx.redirectOriginal);
+    }
+
+    /**
+     * Ziel für spätere Bearbeitungen der Antwort (z. B. aus Jobs nach einem Neustart):
+     * "@original" oder die ID der Ersatz-Nachricht.
+     */
+    originalMessageTarget(interaction) {
+        return this.contexts.get(interaction.id)?.redirectOriginal || '@original';
     }
 
     createContext(interaction, source, extras = {}) {
@@ -129,6 +160,7 @@ class InteractionRuntime {
             state: 'pending',
             autoDeferType: null,
             responding: null,
+            redirectOriginal: null,
             timer: null,
             sendHttp: extras.sendHttp || null,
         };
@@ -199,6 +231,7 @@ class InteractionRuntime {
     async run(interaction, ctx) {
         this.m.received.inc({ source: ctx.source, kind: ctx.kind });
         this.contexts.set(ctx.id, ctx);
+        if (ctx.token) this.byToken.set(ctx.token, ctx);
         this.armTimer(ctx);
         this.inflight++;
         this.m.inflight.set(this.inflight);
@@ -212,7 +245,7 @@ class InteractionRuntime {
             this.inflight--;
             this.m.inflight.set(this.inflight);
             this.m.duration.observe({ kind: ctx.kind }, performance.now() - started);
-            await this.finalize(ctx).catch(error => log.warn('Abschluss der Interaction fehlgeschlagen', { label: ctx.label, err: error }));
+            await this.finalize(ctx, interaction).catch(error => log.warn('Abschluss der Interaction fehlgeschlagen', { label: ctx.label, err: error }));
         }
     }
 
@@ -238,9 +271,27 @@ class InteractionRuntime {
             : RT.DeferredChannelMessageWithSource;
     }
 
+    /** Schreibt die Erstantwort in die HTTP-Antwort; wirft, wenn sie nicht zugestellt werden konnte. */
+    async sendHttpInitial(ctx, body) {
+        const delivered = await ctx.sendHttp(body);
+        if (delivered === false) {
+            const error = new Error('Die HTTP-Verbindung wurde vor der Erstantwort geschlossen.');
+            error.code = HTTP_CLOSED;
+            throw error;
+        }
+    }
+
+    countExpired(ctx, error) {
+        if (error?.code === UNKNOWN_INTERACTION || error?.code === HTTP_CLOSED) {
+            this.m.expired.inc({ source: ctx.source });
+            return true;
+        }
+        return false;
+    }
+
     async sendInitial(ctx, body, options = {}) {
         if (ctx.source === 'http') {
-            await ctx.sendHttp(body);
+            await this.sendHttpInitial(ctx, body);
             return undefined;
         }
         return this.originalPost(Routes.interactionCallback(ctx.id, ctx.token), {
@@ -251,36 +302,52 @@ class InteractionRuntime {
         });
     }
 
+    /** Markiert eine laufende Erstantwort; die zurückgegebene Funktion setzt den Folgezustand. */
+    beginResponding(ctx) {
+        ctx.state = 'responding';
+        let release;
+        const pending = new Promise(resolve => { release = resolve; });
+        ctx.responding = pending;
+        return (nextState) => {
+            if (ctx.responding === pending) ctx.state = nextState;
+            release();
+        };
+    }
+
+    /** Wartet, bis eine laufende Erstantwort abgeschlossen ist (ohne Endlosschleife). */
+    async waitWhileResponding(ctx) {
+        while (ctx.state === 'responding' && ctx.responding) {
+            const pending = ctx.responding;
+            await pending;
+            if (ctx.responding === pending && ctx.state === 'responding') break;
+        }
+    }
+
     async autoDefer(ctx) {
         if (ctx.state !== 'pending') return;
         const type = this.deferTypeFor(ctx);
         const body = type === RT.DeferredChannelMessageWithSource ? { type, data: { flags: MessageFlags.Ephemeral } } : { type };
-        ctx.state = 'responding';
-        ctx.responding = (async () => {
-            try {
-                await this.sendInitial(ctx, body);
-                ctx.state = 'auto-deferred';
-                ctx.autoDeferType = type;
-                this.m.autoDeferred.inc({ source: ctx.source, kind: ctx.kind });
-                this.m.ackMs.observe({ source: ctx.source }, Date.now() - ctx.receivedAt);
-                log.warn('Interaction automatisch bestätigt – Handler war zu langsam für die 3-Sekunden-Frist', {
-                    label: ctx.label, source: ctx.source, kind: ctx.kind, afterMs: Date.now() - ctx.receivedAt,
-                });
-            } catch (error) {
-                ctx.state = 'failed';
-                if (error?.code === UNKNOWN_INTERACTION) this.m.expired.inc({ source: ctx.source });
-                log.warn('Automatische Bestätigung fehlgeschlagen', { label: ctx.label, err: error });
-            }
-        })();
-        await ctx.responding;
+        const finish = this.beginResponding(ctx);
+        try {
+            await this.sendInitial(ctx, body);
+            ctx.autoDeferType = type;
+            finish('auto-deferred');
+            this.m.autoDeferred.inc({ source: ctx.source, kind: ctx.kind });
+            this.m.ackMs.observe({ source: ctx.source }, Date.now() - ctx.receivedAt);
+            log.warn('Interaction automatisch bestätigt – Handler war zu langsam für die 3-Sekunden-Frist', {
+                label: ctx.label, source: ctx.source, kind: ctx.kind, afterMs: Date.now() - ctx.receivedAt,
+            });
+        } catch (error) {
+            finish('failed');
+            this.countExpired(ctx, error);
+            log.warn('Automatische Bestätigung fehlgeschlagen', { label: ctx.label, err: error });
+        }
     }
 
     /** Wird für jeden Callback-POST von discord.js aufgerufen, der zu einer laufenden Interaction gehört. */
     async onCallback(ctx, route, options) {
         // Läuft gerade eine (automatische) Erstantwort, erst deren Ergebnis abwarten.
-        while (ctx.state === 'responding' && ctx.responding) {
-            await ctx.responding;
-        }
+        await this.waitWhileResponding(ctx);
 
         const body = options.body || {};
         const files = options.files;
@@ -288,44 +355,38 @@ class InteractionRuntime {
 
         if (ctx.state === 'pending') {
             this.clearTimer(ctx);
-            ctx.state = 'responding';
-            let resolveResponding;
-            ctx.responding = new Promise(resolve => { resolveResponding = resolve; });
+            const finish = this.beginResponding(ctx);
+            let result;
+            const filesViaWebhook = ctx.source === 'http' && files?.length > 0;
             try {
-                let result;
-                if (ctx.source === 'http' && files?.length) {
+                if (filesViaWebhook) {
                     // Dateien gehören nicht in die HTTP-Erstantwort: bestätigen und Inhalt per Webhook nachreichen.
                     const isUpdate = body.type === RT.UpdateMessage || body.type === RT.DeferredMessageUpdate;
                     const deferType = isUpdate ? RT.DeferredMessageUpdate : RT.DeferredChannelMessageWithSource;
                     await this.sendInitial(ctx, deferType === RT.DeferredChannelMessageWithSource
                         ? { type: deferType, data: { flags: (body.data?.flags || 0) & MessageFlags.Ephemeral } }
                         : { type: deferType });
-                    ctx.state = 'acknowledged';
-                    if (body.type === RT.ChannelMessageWithSource || body.type === RT.UpdateMessage) {
-                        await this.editOriginal(ctx, body.data, files);
-                    }
                 } else if (ctx.source === 'http') {
-                    await ctx.sendHttp(body);
-                    ctx.state = 'acknowledged';
+                    await this.sendHttpInitial(ctx, body);
                 } else {
                     // Gateway: Aufruf unverändert an Discord weiterreichen.
                     result = await this.originalPost(route, options);
-                    ctx.state = 'acknowledged';
                 }
-                this.m.responses.inc({ source: ctx.source, type: TYPE_NAMES[body.type] || String(body.type) });
-                this.m.ackMs.observe({ source: ctx.source }, Date.now() - ctx.receivedAt);
-                if (ctx.source === 'http' && withResponse) return this.syntheticCallbackResponse(ctx, body);
-                return result;
+                finish('acknowledged');
             } catch (error) {
-                ctx.state = 'failed';
-                if (error?.code === UNKNOWN_INTERACTION) {
-                    this.m.expired.inc({ source: ctx.source });
+                finish('failed');
+                if (this.countExpired(ctx, error)) {
                     log.warn('Interaction war bereits abgelaufen (verspätete Zustellung oder > 3 s)', { label: ctx.label, source: ctx.source, ageMs: Date.now() - ctx.receivedAt });
                 }
                 throw error;
-            } finally {
-                resolveResponding();
             }
+            this.m.responses.inc({ source: ctx.source, type: TYPE_NAMES[body.type] || String(body.type) });
+            this.m.ackMs.observe({ source: ctx.source }, Date.now() - ctx.receivedAt);
+            if (filesViaWebhook && (body.type === RT.ChannelMessageWithSource || body.type === RT.UpdateMessage)) {
+                await this.editOriginal(ctx, body.data, files);
+            }
+            if (ctx.source === 'http' && withResponse) return this.syntheticCallbackResponse(ctx, body);
+            return result;
         }
 
         if (ctx.state === 'auto-deferred') {
@@ -337,18 +398,32 @@ class InteractionRuntime {
     }
 
     async translateAfterAutoDefer(ctx, body, files, withResponse) {
+        const componentAck = ctx.autoDeferType === RT.DeferredMessageUpdate;
         switch (body.type) {
             case RT.DeferredChannelMessageWithSource:
+                if (componentAck && !ctx.redirectOriginal) {
+                    // Die Komponente wurde unsichtbar bestätigt (Typ 6) – "@original" ist damit die Nachricht MIT der
+                    // Komponente (z. B. das Ticket-Panel). Damit editReply() sie nicht überschreibt, wird eine eigene
+                    // Antwortnachricht angelegt und "@original" darauf umgeleitet.
+                    const message = await this.followUp(ctx, {
+                        content: '⏳ Wird bearbeitet …',
+                        flags: (body.data?.flags || 0) & MessageFlags.Ephemeral,
+                    });
+                    ctx.redirectOriginal = message?.id || null;
+                }
+                break;
             case RT.DeferredMessageUpdate:
                 break; // bereits bestätigt
             case RT.ChannelMessageWithSource:
-                if (ctx.autoDeferType === RT.DeferredChannelMessageWithSource) {
+                if (!componentAck) {
                     if (!((body.data?.flags || 0) & MessageFlags.Ephemeral)) {
                         log.debug('Antwort nach Auto-Defer bleibt ephemeral (Sichtbarkeit wird beim Defer festgelegt)', { label: ctx.label });
                     }
                     await this.editOriginal(ctx, body.data, files);
                 } else {
-                    await this.followUp(ctx, body.data, files);
+                    const message = await this.followUp(ctx, body.data, files);
+                    // Spätere editReply()-Aufrufe sollen diese Antwort bearbeiten, nicht die Komponenten-Nachricht.
+                    if (!ctx.redirectOriginal) ctx.redirectOriginal = message?.id || null;
                 }
                 break;
             case RT.UpdateMessage:
@@ -363,12 +438,22 @@ class InteractionRuntime {
         return withResponse ? this.syntheticCallbackResponse(ctx, body) : undefined;
     }
 
+    /**
+     * Bearbeitet die tatsächliche Original-Antwort (ohne Umleitung). Das Ephemeral-Flag
+     * wird entfernt: Die Sichtbarkeit steht mit der Erstantwort fest und ist beim
+     * Bearbeiten nicht änderbar.
+     */
     async editOriginal(ctx, data, files) {
         const route = Routes.webhookMessage(ctx.applicationId, ctx.token, '@original');
+        const body = { ...(data || {}) };
+        if (typeof body.flags === 'number') {
+            body.flags &= ~MessageFlags.Ephemeral;
+            if (body.flags === 0) delete body.flags;
+        }
         let lastError;
         for (let attempt = 0; attempt < 3; attempt++) {
             try {
-                return await this.restPatch(route, { body: data || {}, files, auth: false });
+                return await this.restPatch(route, { body, files, auth: false });
             } catch (error) {
                 lastError = error;
                 // Kurzes Rennen zwischen HTTP-Erstantwort und Webhook-Bearbeitung abfangen.
@@ -380,7 +465,12 @@ class InteractionRuntime {
     }
 
     async followUp(ctx, data, files) {
-        return this.originalPost(Routes.webhook(ctx.applicationId, ctx.token), { body: data || {}, files, auth: false });
+        return this.originalPost(Routes.webhook(ctx.applicationId, ctx.token), {
+            body: data || {},
+            files,
+            query: new URLSearchParams({ wait: 'true' }),
+            auth: false,
+        });
     }
 
     syntheticCallbackResponse(ctx, body) {
@@ -397,10 +487,20 @@ class InteractionRuntime {
     }
 
     /** Schließt Interactions ab, die der Handler nicht beantwortet hat. */
-    async finalize(ctx) {
+    async finalize(ctx, interaction) {
         this.clearTimer(ctx);
-        while (ctx.state === 'responding' && ctx.responding) {
-            await ctx.responding;
+        await this.waitWhileResponding(ctx);
+
+        if (ctx.state === 'auto-deferred') {
+            // Handler hat die Frist überzogen und danach gar nicht mehr geantwortet:
+            // sichtbaren "denkt nach …"-Platzhalter (Typ 5) mit einem Hinweis auflösen.
+            const handlerResponded = Boolean(interaction?.deferred || interaction?.replied || ctx.redirectOriginal);
+            if (!handlerResponded && ctx.autoDeferType === RT.DeferredChannelMessageWithSource) {
+                await this.editOriginal(ctx, { embeds: [{ description: NOT_AVAILABLE_TEXT, color: 0xed4245 }] })
+                    .then(() => this.m.unanswered.inc({ source: ctx.source, kind: ctx.kind }))
+                    .catch(() => {});
+            }
+            return;
         }
         if (ctx.state !== 'pending') return;
 
@@ -409,15 +509,15 @@ class InteractionRuntime {
         else if (ctx.kind === 'component' || (ctx.kind === 'modal' && ctx.fromMessage)) body = { type: RT.DeferredMessageUpdate };
         else body = { type: RT.ChannelMessageWithSource, data: errorEmbedBody(NOT_AVAILABLE_TEXT) };
 
-        ctx.state = 'responding';
+        const finish = this.beginResponding(ctx);
         try {
             await this.sendInitial(ctx, body);
-            ctx.state = 'acknowledged';
+            finish('acknowledged');
             this.m.unanswered.inc({ source: ctx.source, kind: ctx.kind });
             log.debug('Unbeantwortete Interaction abgeschlossen', { label: ctx.label, kind: ctx.kind, responseType: TYPE_NAMES[body.type] });
         } catch (error) {
-            ctx.state = 'failed';
-            if (error?.code === UNKNOWN_INTERACTION) this.m.expired.inc({ source: ctx.source });
+            finish('failed');
+            this.countExpired(ctx, error);
         }
     }
 

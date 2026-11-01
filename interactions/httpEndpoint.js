@@ -24,11 +24,15 @@ const log = moduleLogger('interactions-http');
 
 const requests = registry.counter('interactions_http_requests_total', 'HTTP-Anfragen am Interactions-Endpoint nach Ergebnis');
 
+/** Spätestens nach dieser Zeit gilt eine geschriebene Antwort als abgeschlossen. */
+const RESPOND_SETTLE_MS = 5000;
+
 function buildInteractionsRouter({ runtime, publicKey, path = '/interactions', maxAgeSeconds = 300, bodyLimit = '1mb' }) {
     const router = express.Router();
     const verify = createVerifier(publicKey, { maxAgeSeconds });
 
     router.post(path, express.raw({ type: () => true, limit: bodyLimit }), async (req, res) => {
+        const receivedAt = Date.now();
         const signature = req.get('X-Signature-Ed25519');
         const timestamp = req.get('X-Signature-Timestamp');
         const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -64,15 +68,43 @@ function buildInteractionsRouter({ runtime, publicKey, path = '/interactions', m
         }
 
         let responded = false;
+        // Schreibt die Antwort genau einmal. Das Promise erfüllt sich IMMER – auch wenn
+        // Discord/der Proxy die Verbindung bereits geschlossen hat (dann feuern weder
+        // "finish" noch "close" erneut) – und spätestens nach RESPOND_SETTLE_MS.
+        // Ergebnis: true = an den Socket übergeben, false = nicht zugestellt.
         const respond = (status, body) => new Promise((resolve) => {
             if (responded || res.headersSent) {
-                resolve();
+                resolve(false);
                 return;
             }
             responded = true;
-            res.once('finish', resolve);
-            res.once('close', resolve);
-            res.status(status).type('application/json').send(JSON.stringify(body));
+            if (res.writableEnded || res.destroyed || req.socket?.destroyed) {
+                requests.inc({ result: 'client_gone' });
+                log.warn('Verbindung vor der Antwort geschlossen – Antwort verworfen', { ageMs: Date.now() - receivedAt });
+                resolve(false);
+                return;
+            }
+            let settled = false;
+            const done = (delivered) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                res.off('finish', onFinish);
+                res.off('close', onClose);
+                resolve(delivered);
+            };
+            const onFinish = () => done(true);
+            const onClose = () => done(false);
+            const timer = setTimeout(() => done(true), RESPOND_SETTLE_MS);
+            timer.unref?.();
+            res.once('finish', onFinish);
+            res.once('close', onClose);
+            try {
+                res.status(status).type('application/json').send(JSON.stringify(body));
+            } catch (error) {
+                log.warn('HTTP-Antwort konnte nicht geschrieben werden', { err: error });
+                done(false);
+            }
         });
 
         requests.inc({ result: 'accepted' });
