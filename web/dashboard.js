@@ -1,5 +1,6 @@
 const express = require('express');
 const { requireAuth, isTeamMember } = require('./auth');
+const { getMember, resolveUserNames } = require('../rest/memberLookup');
 const {
     getTicketsByGuild,
     getTempVoicesByGuild,
@@ -73,16 +74,13 @@ function computeStats(guild) {
     };
 }
 
-async function resolveNames(guild, ids) {
-    const unique = [...new Set(ids.filter(Boolean))];
-    const map = new Map();
-    await Promise.all(unique.map(async (id) => {
-        const cached = guild.members.cache.get(id);
-        if (cached) return map.set(id, cached.user.username);
-        const fetched = await guild.members.fetch(id).catch(() => null);
-        map.set(id, fetched ? fetched.user.username : `Unknown (${id.slice(-4)})`);
-    }));
-    return map;
+/**
+ * Namensauflösung ohne REST-Bursts: Cache → Nutzer-Cache → begrenzt parallele
+ * REST-Abfragen mit Negativ-Cache (vorher bis zu 40 parallele Member-Fetches
+ * pro Seitenaufruf, für ehemalige Mitglieder bei jedem Aufruf erneut).
+ */
+function resolveNames(guild, ids) {
+    return resolveUserNames(guild, ids);
 }
 
 function statTile(emoji, label, value, accent = '#3498db') {
@@ -266,7 +264,7 @@ function buildDashboardRouter(client) {
     router.get('/dashboard', requireAuth, async (req, res) => {
         const eligible = [];
         for (const guild of client.guilds.cache.values()) {
-            const member = await guild.members.fetch(req.session.user.id).catch(() => null);
+            const member = await getMember(guild, req.session.user.id);
             if (isTeamMember(guild, member)) eligible.push(guild);
         }
 
@@ -279,7 +277,7 @@ function buildDashboardRouter(client) {
         const guild = client.guilds.cache.get(req.params.guildId);
         if (!guild) return res.status(404).type('text/plain').send('Server not found.');
 
-        const member = await guild.members.fetch(req.session.user.id).catch(() => null);
+        const member = await getMember(guild, req.session.user.id);
         if (!isTeamMember(guild, member)) return res.status(403).type('text/html').send(forbiddenDashboardPage());
 
         const stats = computeStats(guild);

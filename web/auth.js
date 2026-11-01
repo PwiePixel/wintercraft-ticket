@@ -3,10 +3,21 @@ const express = require('express');
 const { PermissionFlagsBits } = require('discord.js');
 const { BASE_URL, getAuthCallbackUrl } = require('../utils/publicUrl');
 const { isTeamMember } = require('../utils/teamAccess');
+const { getMember } = require('../rest/memberLookup');
 const DISCORD_API = 'https://discord.com/api/v10';
 
+/**
+ * Nur relative Pfade dieser Anwendung als Weiterleitungsziel zulassen.
+ * Blockiert u. a. "//evil", "/\\evil" (Browser werten "\" wie "/"), Schemata und Steuerzeichen.
+ */
 function sanitizeNext(next) {
-    if (typeof next !== 'string' || !next.startsWith('/') || next.startsWith('//') || next.includes('://')) {
+    if (typeof next !== 'string'
+        || !next.startsWith('/')
+        || next.startsWith('//')
+        || next.includes('\\')
+        || next.includes('://')
+        || /[\u0000-\u001f\u007f]/.test(next)
+        || next.length > 2048) {
         return '/dashboard';
     }
     return next;
@@ -16,7 +27,8 @@ async function canAccessTranscript(guild, userId, meta) {
     if (!guild || !meta) return false;
     if (userId === meta.openerId) return true;
 
-    const member = await guild.members.fetch(userId).catch(() => null);
+    // Cache zuerst (dank GuildMembers-Intent stets aktuell), sonst REST mit Negativ-Cache.
+    const member = await getMember(guild, userId);
     if (!member) return false;
 
     if (member.permissions.has(PermissionFlagsBits.Administrator) || member.permissions.has(PermissionFlagsBits.ManageGuild)) {
@@ -52,6 +64,7 @@ function buildAuthRouter() {
             maxAge: 5 * 60 * 1000,
             signed: true,
             sameSite: 'lax',
+            secure: BASE_URL.startsWith('https://'),
         });
 
         const authorizeUrl = new URL('https://discord.com/oauth2/authorize');
@@ -89,7 +102,8 @@ function buildAuthRouter() {
             });
 
             if (!tokenResponse.ok) {
-                console.error('Discord OAuth token exchange failed:', await tokenResponse.text());
+                // Antworttext nicht loggen (kann Fehlerdetails zu Client-Credentials enthalten).
+                console.error('Discord OAuth token exchange failed with status', tokenResponse.status);
                 return res.status(502).type('text/plain').send('Discord login failed. Please try again.');
             }
 
@@ -98,6 +112,7 @@ function buildAuthRouter() {
             const userResponse = await fetch(`${DISCORD_API}/users/@me`, {
                 headers: { Authorization: `Bearer ${tokenData.access_token}` },
             });
+            // Das OAuth-Token wird nur für diese eine Abfrage benötigt und nirgends gespeichert.
             if (!userResponse.ok) {
                 console.error('Discord user lookup failed:', await userResponse.text());
                 return res.status(502).type('text/plain').send('Could not retrieve user data from Discord.');
