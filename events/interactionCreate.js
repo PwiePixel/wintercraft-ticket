@@ -917,7 +917,6 @@ module.exports = {
         if (interaction.isButton() && interaction.customId === 'ticket_cancel_close') {
             return interaction.update({ embeds: [E.embed('❌ Schließen abgebrochen.', E.COLORS.default)], components: [] });
         }
--
         if (interaction.isButton() && interaction.customId === 'ticket_reopen') {
             const ticketToReopen = getTicket(interaction.channel.id);
             if (!ticketToReopen) {
