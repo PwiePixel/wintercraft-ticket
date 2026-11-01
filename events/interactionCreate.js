@@ -1,7 +1,5 @@
 const {
     Events,
-    ChannelType,
-    OverwriteType,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
@@ -15,14 +13,16 @@ const {
     StringSelectMenuOptionBuilder,
 } = require('discord.js');
 
-const { buildTicketWelcomeContainer, buildTicketAnswersEmbed } = require('../utils/v2-embeds');
-const { archiveTicket, softCloseTicket, reopenTicket, getOrCreateStaffThread, OPENER_PERMS, STAFF_PERMS } = require('../utils/ticket');
+const { archiveTicket, softCloseTicket, reopenTicket, getOrCreateStaffThread } = require('../utils/ticket');
+const { requestTicketCreation } = require('../tickets/creation');
+const { busyMessage } = require('../tickets/locks');
 const {
-    getSettings, updateSettings, getPanel, getTicket, saveTicket, getTempVoice, saveTempVoice,
-    getDepartmentsByGuild, getDepartment, deleteDepartment, getBotStatus, setBotStatus,
-    nextTicketNumber, nextUserTicketCount,
+    updateSettings, getPanel, getTicket, getTempVoice, saveTempVoice,
+    getDepartment, deleteDepartment, getBotStatus, setBotStatus,
 } = require('../utils/store');
-const { PRIORITIES, applyTicketPriority } = require('../utils/priority');
+const { PRIORITIES, applyTicketPriority, renameDelayNote } = require('../utils/priority');
+const { renameGuard } = require('../rest/renameGuard');
+const services = require('../core/services');
 const {
     MAX_QUESTIONS,
     createDraft,
@@ -65,12 +65,19 @@ const {
 } = require('../utils/setupWizard');
 const { applyBotPresence } = require('../utils/botPresence');
 const { isTeamMember, canArchiveTicket } = require('../utils/teamAccess');
-const { postAccountCard } = require('../utils/accountLookupCard');
-const { buildTicketOpenEmbed } = require('../utils/userLookupEmbed');
 const E = require('../utils/embeds');
 const { reportInteractionError } = require('../utils/interactionError');
 const DRAFT_EXPIRED = E.warn('⏳ Dieser Entwurf ist abgelaufen. Starte neu mit `/create-panel`.', true);
+const NOT_YOUR_DRAFT = E.error('❌ Dieser Entwurf gehört einer anderen Person.', true);
 const finalize = (text, color) => ({ embeds: [E.embed(text, color)], components: [] });
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+/** Defense in depth: Entwürfe dürfen nur von ihrem Ersteller und nur im eigenen Server bedient werden. */
+function ownsDraft(draft, interaction) {
+    if (!draft) return false;
+    if (draft.guildId && interaction.guild && draft.guildId !== interaction.guild.id) return false;
+    return !draft.ownerId || draft.ownerId === interaction.user.id;
+}
 
 function renderCloseConfirmation() {
     return {
@@ -86,84 +93,14 @@ function renderCloseConfirmation() {
     };
 }
 
-function buildTicketChannelName(categoryLabel, user) {
-    const base = categoryLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ticket';
-    const raw = `${base}-${user.username}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-    return (raw || `ticket-${user.id.slice(-4)}`).slice(0, 90);
-}
-
-async function createTicketChannel(interaction, panel, panelId, category, answers = []) {
-    const guild = interaction.guild;
-    const settings = getSettings(guild.id);
-
-    let parentId;
-    if (settings.ticketCategoryId) {
-        const parentCategory = guild.channels.cache.get(settings.ticketCategoryId)
-            || await guild.channels.fetch(settings.ticketCategoryId).catch(() => null);
-        if (parentCategory && parentCategory.type === ChannelType.GuildCategory) {
-            parentId = parentCategory.id;
-        }
-    }
-
-    const overwrites = [
-        { id: guild.id, deny: [PermissionFlagsBits.ViewChannel], type: OverwriteType.Role },
-        { id: interaction.user.id, allow: OPENER_PERMS, type: OverwriteType.Member },
-        ...category.roleIds.map(roleId => ({ id: roleId, allow: STAFF_PERMS, type: OverwriteType.Role })),
-    ];
-
-    const ticketNumber = nextTicketNumber(guild.id, category.id);
-    const userTicketCount = nextUserTicketCount(guild.id, category.id, interaction.user.id);
-
-    const ticketChannel = await guild.channels.create({
-        name: buildTicketChannelName(category.label, interaction.user),
-        type: ChannelType.GuildText,
-        parent: parentId,
-        topic: `Ticket von ${interaction.user.tag} (${interaction.user.id}) — ${category.label} — Ticket #${String(ticketNumber).padStart(4, '0')} (${userTicketCount}. Ticket dieses Nutzers in dieser Kategorie)`,
-        permissionOverwrites: overwrites,
-        reason: `Support-Ticket von ${interaction.user.tag}`,
-    });
-
-    saveTicket(ticketChannel.id, {
-        guildId: guild.id,
-        openerId: interaction.user.id,
-        roleIds: category.roleIds,
-        label: category.label,
-        panelId,
-        categoryId: category.id,
-        ticketNumber,
-        userTicketCount,
-        status: 'open',
-        logChannelId: category.logChannelId || null,
-        createdAt: Date.now(),
-    });
-
-    const welcomeContainer = buildTicketWelcomeContainer(guild.id, interaction.user.id, category.label, category.roleIds, {
-        ticketNumber,
-        userTicketCount,
-    });
-    await ticketChannel.send({ flags: [MessageFlags.IsComponentsV2], components: [welcomeContainer] });
-
-    if (answers.length > 0) {
-        await ticketChannel.send({ embeds: [buildTicketAnswersEmbed(guild.id, answers)] });
-    }
-
-    if (category.roleIds.length > 0) {
-        const mention = category.roleIds.map(id => `<@&${id}>`).join(' ');
-        const ping = await ticketChannel.send({ content: mention, allowedMentions: { roles: category.roleIds } });
-        ping.delete().catch(() => {});
-    }
-
-    await postAccountCard(ticketChannel, interaction.user.id, guild.id, {
-        buildEmbed: buildTicketOpenEmbed,
-        triggeredBy: 'ticket-open',
-    });
-
-    await interaction.editReply(E.success(`✅ Dein Ticket wurde erstellt! Hier geht's lang: <#${ticketChannel.id}>`));
-}
-
 async function handlePanelBuilder(interaction) {
     const cid = interaction.customId;
     const idFrom = (prefix) => cid.slice(prefix.length);
+
+    if (cid !== 'pb_create' && cid !== 'pb_editpanelpick') {
+        const draft = getDraft(cid.slice(cid.lastIndexOf('_') + 1));
+        if (draft && !ownsDraft(draft, interaction)) return interaction.reply(NOT_YOUR_DRAFT);
+    }
 
     if (interaction.isModalSubmit() && cid === 'pb_create') {
         const text = interaction.fields.getTextInputValue('panel_text');
@@ -431,8 +368,13 @@ async function handleDepartmentBuilder(interaction) {
     if (interaction.isModalSubmit() && cid === 'dept_create') {
         const name = interaction.fields.getTextInputValue('dept_name');
         const emoji = interaction.fields.getTextInputValue('dept_emoji')?.trim() || null;
-        const id = createDeptDraft({ guildId: interaction.guild.id, name, emoji });
+        const id = createDeptDraft({ guildId: interaction.guild.id, name, emoji, ownerId: interaction.user.id });
         return interaction.reply({ ...renderRoleStep(getDeptDraft(id)), flags: [MessageFlags.Ephemeral] });
+    }
+
+    if (cid.startsWith('dept_role_') || cid.startsWith('dept_cancel_')) {
+        const draft = getDeptDraft(cid.slice(cid.lastIndexOf('_') + 1));
+        if (draft && !ownsDraft(draft, interaction)) return interaction.reply(NOT_YOUR_DRAFT);
     }
 
     if (interaction.isRoleSelectMenu() && cid.startsWith('dept_role_')) {
@@ -505,8 +447,8 @@ async function handleSetupWizard(interaction, client) {
     if (interaction.isButton() && cid.startsWith('setup_edit_')) {
         const field = cid.slice('setup_edit_'.length);
         if (field === 'botStatus') return interaction.editReply(renderSetupStatusEditor(guildId));
-        if (SETUP_ROLE_FIELDS[field]) return interaction.editReply(renderSetupRoleEditor(guildId, field));
-        if (SETUP_CHANNEL_FIELDS[field]) return interaction.editReply(renderSetupChannelEditor(guildId, field));
+        if (hasOwn(SETUP_ROLE_FIELDS, field)) return interaction.editReply(renderSetupRoleEditor(guildId, field));
+        if (hasOwn(SETUP_CHANNEL_FIELDS, field)) return interaction.editReply(renderSetupChannelEditor(guildId, field));
         return;
     }
 
@@ -517,11 +459,11 @@ async function handleSetupWizard(interaction, client) {
             applyBotPresence(client, null);
             return interaction.editReply(renderSetupStatusEditor(guildId));
         }
-        if (SETUP_ROLE_FIELDS[field]) {
+        if (hasOwn(SETUP_ROLE_FIELDS, field)) {
             updateSettings(guildId, { [field]: SETUP_ROLE_FIELDS[field].multi ? [] : null });
             return interaction.editReply(renderSetupRoleEditor(guildId, field));
         }
-        if (SETUP_CHANNEL_FIELDS[field]) {
+        if (hasOwn(SETUP_CHANNEL_FIELDS, field)) {
             updateSettings(guildId, { [field]: null });
             return interaction.editReply(renderSetupChannelEditor(guildId, field));
         }
@@ -539,7 +481,7 @@ async function handleSetupWizard(interaction, client) {
 
     if (interaction.isRoleSelectMenu() && cid.startsWith('setup_select_')) {
         const field = cid.slice('setup_select_'.length);
-        const meta = SETUP_ROLE_FIELDS[field];
+        const meta = hasOwn(SETUP_ROLE_FIELDS, field) ? SETUP_ROLE_FIELDS[field] : null;
         if (!meta) return;
         updateSettings(guildId, { [field]: meta.multi ? interaction.values.slice(0, 5) : (interaction.values[0] || null) });
         return interaction.editReply(renderSetupRoleEditor(guildId, field));
@@ -547,7 +489,7 @@ async function handleSetupWizard(interaction, client) {
 
     if (interaction.isChannelSelectMenu() && cid.startsWith('setup_select_')) {
         const field = cid.slice('setup_select_'.length);
-        const meta = SETUP_CHANNEL_FIELDS[field];
+        const meta = hasOwn(SETUP_CHANNEL_FIELDS, field) ? SETUP_CHANNEL_FIELDS[field] : null;
         if (!meta) return;
         updateSettings(guildId, { [field]: interaction.values[0] || null });
         return interaction.editReply(renderSetupChannelEditor(guildId, field));
@@ -695,8 +637,14 @@ async function handleTempVoice(interaction) {
     if (interaction.isModalSubmit() && cid === 'tv_rename_modal') {
         const newName = interaction.fields.getTextInputValue('name_input').trim().slice(0, 100);
         if (!newName) return interaction.reply(E.error('❌ Der Name darf nicht leer sein.', true));
+        // Discord erlaubt nur ca. 2 Umbenennungen pro 10 Minuten – sofort Bescheid geben statt minutenlang zu hängen.
+        const waitMs = renameGuard.waitMs(channel.id);
+        if (waitMs > 0) {
+            return interaction.reply(E.warn(`⏳ Discord erlaubt nur 2 Umbenennungen pro 10 Minuten. Nächste Umbenennung möglich <t:${Math.floor((Date.now() + waitMs) / 1000)}:R>.`, true));
+        }
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         await channel.setName(newName);
+        renameGuard.record(channel.id);
         return interaction.editReply(E.success(`✏️ Kanal wurde in **${newName}** umbenannt!`));
     }
 
@@ -752,260 +700,287 @@ async function handleTempVoice(interaction) {
     }
 }
 
-module.exports = {
-    name: Events.InteractionCreate,
+/**
+ * Zentrales Routing aller Interactions (Slash-Commands, Buttons, Select-Menüs, Modals).
+ * Wird von der InteractionRuntime für Gateway- UND HTTP-Interactions aufgerufen.
+ */
+async function route(interaction, client) {
+    if (interaction.isChatInputCommand()) {
+        const command = client.commands.get(interaction.commandName);
+        if (!command) return;
+        try {
+            await command.execute(interaction);
+        } catch (error) {
+            await reportInteractionError(interaction, error, `/${interaction.commandName}`);
+        }
+        return;
+    }
 
-    async execute(interaction, client) {
-        if (interaction.isChatInputCommand()) {
-            const command = client.commands.get(interaction.commandName);
-            if (!command) return;
-            try {
-                await command.execute(interaction);
-            } catch (error) {
-                await reportInteractionError(interaction, error, `/${interaction.commandName}`);
+    if (interaction.customId?.startsWith('pb_')) {
+        try {
+            await handlePanelBuilder(interaction);
+        } catch (error) {
+            await reportInteractionError(
+                interaction, error, 'Panel-Builder',
+                '❌ Dieser Schritt im Panel-Builder konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Starte ggf. mit `/create-panel` neu.'
+            );
+        }
+        return;
+    }
+
+    if (interaction.customId?.startsWith('dept_')) {
+        try {
+            await handleDepartmentBuilder(interaction);
+        } catch (error) {
+            await reportInteractionError(
+                interaction, error, 'Department-Builder',
+                '❌ Dieser Schritt im Department-Builder konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Starte ggf. mit `/department create` neu.'
+            );
+        }
+        return;
+    }
+
+    if (interaction.customId?.startsWith('setup_')) {
+        try {
+            await handleSetupWizard(interaction, client);
+        } catch (error) {
+            await reportInteractionError(
+                interaction, error, 'Setup-Wizard',
+                '❌ Dieser Setup-Schritt konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Führe `/setup` einfach erneut aus.'
+            );
+        }
+        return;
+    }
+
+    const isTicketMenu = interaction.isStringSelectMenu() && interaction.customId.startsWith('application_category_select_');
+    const isTicketButton = interaction.isButton() && interaction.customId.startsWith('applicationstart_');
+
+    if (isTicketMenu || isTicketButton) {
+        if (isTicketMenu) {
+            const panelIdRaw = interaction.customId.slice('application_category_select_'.length);
+            if (interaction.values[0] === `${panelIdRaw}_reset`) {
+                return interaction.deferUpdate();
             }
+        }
+
+        let panelId;
+        let categoryIndex = 0;
+        if (isTicketButton) {
+            panelId = interaction.customId.slice('applicationstart_'.length);
+        } else {
+            panelId = interaction.customId.slice('application_category_select_'.length);
+            const value = interaction.values[0];
+            categoryIndex = parseInt(value.slice(panelId.length + 1), 10) || 0;
+        }
+
+        const panel = getPanel(panelId);
+        const category = panel?.categories?.[categoryIndex];
+
+        if (!panel || !category) {
+            await interaction.reply(E.error('❌ Dieses Panel ist veraltet oder wurde nicht gefunden. Bitte lasse es mit `/setup` oder `/create-panel` neu erstellen.', true));
             return;
         }
 
-        if (interaction.customId?.startsWith('pb_')) {
-            try {
-                await handlePanelBuilder(interaction);
-            } catch (error) {
-                await reportInteractionError(
-                    interaction, error, 'Panel-Builder',
-                    '❌ Dieser Schritt im Panel-Builder konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Starte ggf. mit `/create-panel` neu.'
-                );
-            }
-            return;
+        if (category.questions?.length) {
+            const modal = new ModalBuilder()
+                .setCustomId(`ticket_openform_${panelId}_${categoryIndex}`)
+                .setTitle(category.label.slice(0, 45));
+            category.questions.slice(0, MAX_QUESTIONS).forEach((question, i) => {
+                modal.addComponents(new ActionRowBuilder().addComponents(
+                    new TextInputBuilder()
+                        .setCustomId(`q${i}`)
+                        .setLabel(question.slice(0, 45))
+                        .setStyle(TextInputStyle.Paragraph)
+                        .setRequired(false)
+                        .setMaxLength(1000)
+                ));
+            });
+            return interaction.showModal(modal);
         }
 
-        if (interaction.customId?.startsWith('dept_')) {
-            try {
-                await handleDepartmentBuilder(interaction);
-            } catch (error) {
-                await reportInteractionError(
-                    interaction, error, 'Department-Builder',
-                    '❌ Dieser Schritt im Department-Builder konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Starte ggf. mit `/department create` neu.'
-                );
-            }
-            return;
+        try {
+            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+            await requestTicketCreation(interaction, { panelId, panel, category });
+        } catch (error) {
+            await reportInteractionError(
+                interaction, error, 'Ticket-Erstellung',
+                '❌ Fehler beim Erstellen des Tickets. Der Bot braucht das Recht, **Kanäle zu verwalten**.'
+            );
+        }
+        return;
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket_openform_')) {
+        const rest = interaction.customId.slice('ticket_openform_'.length);
+        const lastUnderscore = rest.lastIndexOf('_');
+        const panelId = rest.slice(0, lastUnderscore);
+        const categoryIndex = parseInt(rest.slice(lastUnderscore + 1), 10) || 0;
+
+        const panel = getPanel(panelId);
+        const category = panel?.categories?.[categoryIndex];
+        if (!panel || !category) {
+            return interaction.reply(E.error('❌ Dieses Panel ist veraltet oder wurde nicht gefunden. Bitte lasse es mit `/setup` oder `/create-panel` neu erstellen.', true));
         }
 
-        if (interaction.customId?.startsWith('setup_')) {
-            try {
-                await handleSetupWizard(interaction, client);
-            } catch (error) {
-                await reportInteractionError(
-                    interaction, error, 'Setup-Wizard',
-                    '❌ Dieser Setup-Schritt konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Führe `/setup` einfach erneut aus.'
-                );
-            }
-            return;
+        const answers = category.questions.slice(0, MAX_QUESTIONS).map((question, i) => ({
+            question,
+            answer: interaction.fields.getTextInputValue(`q${i}`),
+        }));
+
+        try {
+            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+            await requestTicketCreation(interaction, { panelId, panel, category, answers });
+        } catch (error) {
+            await reportInteractionError(
+                interaction, error, 'Ticket-Erstellung',
+                '❌ Fehler beim Erstellen des Tickets. Der Bot braucht das Recht, **Kanäle zu verwalten**.'
+            );
         }
+        return;
+    }
 
-        const isTicketMenu = interaction.isStringSelectMenu() && interaction.customId.startsWith('application_category_select_');
-        const isTicketButton = interaction.isButton() && interaction.customId.startsWith('applicationstart_');
+    if (interaction.isButton() && interaction.customId === 'close_ticket') {
+        const ticketToClose = getTicket(interaction.channel.id);
+        if (!ticketToClose) {
+            return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
+        }
+        if (busyMessage(ticketToClose)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticketToClose)}`, true));
+        }
+        if (ticketToClose.status === 'closed') {
+            return interaction.reply(E.error('❌ Dieses Ticket ist bereits geschlossen.', true));
+        }
+        return interaction.reply(renderCloseConfirmation());
+    }
 
-        if (isTicketMenu || isTicketButton) {
-            if (isTicketMenu) {
-                const panelIdRaw = interaction.customId.slice('application_category_select_'.length);
-                if (interaction.values[0] === `${panelIdRaw}_reset`) {
-                    return interaction.deferUpdate();
-                }
+    if (interaction.isButton() && interaction.customId === 'ticket_confirm_close') {
+        try {
+            await interaction.update({ embeds: [E.embed('🔒 Ticket wird geschlossen...', E.COLORS.warn)], components: [] });
+            const result = await softCloseTicket(interaction.channel, interaction.user);
+            if (!result.ok) {
+                await interaction.followUp(E.error(`❌ ${result.message}`, true));
             }
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Ticket schließen');
+        }
+        return;
+    }
 
-            let panelId;
-            let categoryIndex = 0;
-            if (isTicketButton) {
-                panelId = interaction.customId.slice('applicationstart_'.length);
+    if (interaction.isButton() && interaction.customId === 'ticket_cancel_close') {
+        return interaction.update({ embeds: [E.embed('❌ Schließen abgebrochen.', E.COLORS.default)], components: [] });
+    }
+
+    if (interaction.isButton() && interaction.customId === 'ticket_reopen') {
+        const ticketToReopen = getTicket(interaction.channel.id);
+        if (!ticketToReopen) {
+            return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket (mehr).', true));
+        }
+        try {
+            await interaction.deferUpdate();
+            const result = await reopenTicket(interaction.channel, interaction.user);
+            if (!result.ok) {
+                await interaction.followUp(E.error(`❌ ${result.message}`, true));
             } else {
-                panelId = interaction.customId.slice('application_category_select_'.length);
-                const value = interaction.values[0];
-                categoryIndex = parseInt(value.slice(panelId.length + 1), 10) || 0;
+                await interaction.message.delete().catch(() => {});
             }
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Ticket erneut öffnen');
+        }
+        return;
+    }
 
-            const panel = getPanel(panelId);
-            const category = panel?.categories?.[categoryIndex];
-
-            if (!panel || !category) {
-                await interaction.reply(E.error('❌ Dieses Panel ist veraltet oder wurde nicht gefunden. Bitte lasse es mit `/setup` oder `/create-panel` neu erstellen.', true));
-                return;
+    if (interaction.isButton() && interaction.customId === 'ticket_archive') {
+        const ticketToArchive = getTicket(interaction.channel.id);
+        if (!ticketToArchive) {
+            return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
+        }
+        if (!canArchiveTicket(interaction.guild, interaction.member, ticketToArchive)) {
+            return interaction.reply(E.error('❌ Nur die für dieses Ticket zuständige(n) Rolle(n) oder Administratoren dürfen archivieren.', true));
+        }
+        if (busyMessage(ticketToArchive)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticketToArchive)}`, true));
+        }
+        try {
+            await interaction.reply(E.info('🗄️ Dieses Ticket wird archiviert...', interaction.guild.id));
+            const result = await archiveTicket(interaction.channel, interaction.user);
+            if (!result.ok) {
+                await interaction.followUp(E.error(`❌ ${result.message}`, true));
             }
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Ticket archivieren');
+        }
+        return;
+    }
 
-            if (category.questions?.length) {
-                const modal = new ModalBuilder()
-                    .setCustomId(`ticket_openform_${panelId}_${categoryIndex}`)
-                    .setTitle(category.label.slice(0, 45));
-                category.questions.slice(0, MAX_QUESTIONS).forEach((question, i) => {
-                    modal.addComponents(new ActionRowBuilder().addComponents(
-                        new TextInputBuilder()
-                            .setCustomId(`q${i}`)
-                            .setLabel(question.slice(0, 45))
-                            .setStyle(TextInputStyle.Paragraph)
-                            .setRequired(false)
-                            .setMaxLength(1000)
-                    ));
-                });
-                return interaction.showModal(modal);
+    if (interaction.isButton() && interaction.customId === 'ticket_staffthread') {
+        const ticketForThread = getTicket(interaction.channel.id);
+        if (!ticketForThread) {
+            return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
+        }
+        if (!canArchiveTicket(interaction.guild, interaction.member, ticketForThread)) {
+            return interaction.reply(E.error('❌ Nur die für dieses Ticket zuständige(n) Rolle(n) oder Administratoren dürfen dem Team-Thread beitreten.', true));
+        }
+        try {
+            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+            const result = await getOrCreateStaffThread(interaction.channel, interaction.member);
+            if (!result.ok) {
+                await interaction.editReply(E.error(`❌ ${result.message}`));
+            } else {
+                await interaction.editReply(E.success(`🧵 Du bist jetzt im Team-Thread: ${result.thread.toString()}`));
             }
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Team-Thread beitreten');
+        }
+        return;
+    }
 
-            try {
-                await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-                await createTicketChannel(interaction, panel, panelId, category);
-            } catch (error) {
-                await reportInteractionError(
-                    interaction, error, 'Ticket-Erstellung',
-                    '❌ Fehler beim Erstellen des Tickets. Der Bot braucht das Recht, **Kanäle zu verwalten**.'
-                );
-            }
-            return;
+    if (interaction.isStringSelectMenu() && interaction.customId === 'ticket_priority') {
+        const ticketForPriority = getTicket(interaction.channel.id);
+        if (!ticketForPriority) {
+            return interaction.reply(E.error('❌ Priorität kann nur in einem Ticket-Kanal gesetzt werden.', true));
+        }
+        if (busyMessage(ticketForPriority)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticketForPriority)}`, true));
+        }
+        if (!isTeamMember(interaction.guild, interaction.member)) {
+            return interaction.reply(E.error('❌ Nur das Team darf die Priorität eines Tickets ändern.', true));
         }
 
-        if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket_openform_')) {
-            const rest = interaction.customId.slice('ticket_openform_'.length);
-            const lastUnderscore = rest.lastIndexOf('_');
-            const panelId = rest.slice(0, lastUnderscore);
-            const categoryIndex = parseInt(rest.slice(lastUnderscore + 1), 10) || 0;
-
-            const panel = getPanel(panelId);
-            const category = panel?.categories?.[categoryIndex];
-            if (!panel || !category) {
-                return interaction.reply(E.error('❌ Dieses Panel ist veraltet oder wurde nicht gefunden. Bitte lasse es mit `/setup` oder `/create-panel` neu erstellen.', true));
-            }
-
-            const answers = category.questions.slice(0, MAX_QUESTIONS).map((question, i) => ({
-                question,
-                answer: interaction.fields.getTextInputValue(`q${i}`),
-            }));
-
-            try {
-                await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-                await createTicketChannel(interaction, panel, panelId, category, answers);
-            } catch (error) {
-                await reportInteractionError(
-                    interaction, error, 'Ticket-Erstellung',
-                    '❌ Fehler beim Erstellen des Tickets. Der Bot braucht das Recht, **Kanäle zu verwalten**.'
-                );
-            }
-            return;
+        const level = interaction.values[0];
+        if (!hasOwn(PRIORITIES, level)) {
+            return interaction.reply(E.error('❌ Ungültige Priorität.', true));
         }
 
-        if (interaction.isButton() && interaction.customId === 'close_ticket') {
-            const ticketToClose = getTicket(interaction.channel.id);
-            if (!ticketToClose) {
-                return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
-            }
-            if (ticketToClose.status === 'closed') {
-                return interaction.reply(E.error('❌ Dieses Ticket ist bereits geschlossen.', true));
-            }
-            return interaction.reply(renderCloseConfirmation());
-        }
-
-        if (interaction.isButton() && interaction.customId === 'ticket_confirm_close') {
-            try {
-                await interaction.update({ embeds: [E.embed('🔒 Ticket wird geschlossen...', E.COLORS.warn)], components: [] });
-                const result = await softCloseTicket(interaction.channel, interaction.user);
-                if (!result.ok) {
-                    await interaction.followUp(E.error(`❌ ${result.message}`, true));
-                }
-            } catch (error) {
-                await reportInteractionError(interaction, error, 'Ticket schließen');
-            }
-            return;
-        }
-
-        if (interaction.isButton() && interaction.customId === 'ticket_cancel_close') {
-            return interaction.update({ embeds: [E.embed('❌ Schließen abgebrochen.', E.COLORS.default)], components: [] });
-        }
-        if (interaction.isButton() && interaction.customId === 'ticket_reopen') {
-            const ticketToReopen = getTicket(interaction.channel.id);
-            if (!ticketToReopen) {
-                return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket (mehr).', true));
-            }
-            try {
-                await interaction.deferUpdate();
-                const result = await reopenTicket(interaction.channel, interaction.user);
-                if (!result.ok) {
-                    await interaction.followUp(E.error(`❌ ${result.message}`, true));
-                } else {
-                    await interaction.message.delete().catch(() => {});
-                }
-            } catch (error) {
-                await reportInteractionError(interaction, error, 'Ticket erneut öffnen');
-            }
-            return;
-        }
-
-        if (interaction.isButton() && interaction.customId === 'ticket_archive') {
-            const ticketToArchive = getTicket(interaction.channel.id);
-            if (!ticketToArchive) {
-                return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
-            }
-            if (!canArchiveTicket(interaction.guild, interaction.member, ticketToArchive)) {
-                return interaction.reply(E.error('❌ Nur die für dieses Ticket zuständige(n) Rolle(n) oder Administratoren dürfen archivieren.', true));
-            }
-            try {
-                await interaction.reply(E.info('🗄️ Dieses Ticket wird archiviert...', interaction.guild.id));
-                const result = await archiveTicket(interaction.channel, interaction.user);
-                if (!result.ok) {
-                    await interaction.followUp(E.error(`❌ ${result.message}`, true));
-                }
-            } catch (error) {
-                await reportInteractionError(interaction, error, 'Ticket archivieren');
-            }
-            return;
-        }
-
-        if (interaction.isButton() && interaction.customId === 'ticket_staffthread') {
-            const ticketForThread = getTicket(interaction.channel.id);
-            if (!ticketForThread) {
-                return interaction.reply(E.error('❌ Dieser Kanal ist kein aktives Ticket.', true));
-            }
-            if (!canArchiveTicket(interaction.guild, interaction.member, ticketForThread)) {
-                return interaction.reply(E.error('❌ Nur die für dieses Ticket zuständige(n) Rolle(n) oder Administratoren dürfen dem Team-Thread beitreten.', true));
-            }
-            try {
-                await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-                const result = await getOrCreateStaffThread(interaction.channel, interaction.member);
-                if (!result.ok) {
-                    await interaction.editReply(E.error(`❌ ${result.message}`));
-                } else {
-                    await interaction.editReply(E.success(`🧵 Du bist jetzt im Team-Thread: ${result.thread.toString()}`));
-                }
-            } catch (error) {
-                await reportInteractionError(interaction, error, 'Team-Thread beitreten');
-            }
-            return;
-        }
-
-        if (interaction.isStringSelectMenu() && interaction.customId === 'ticket_priority') {
-            if (!getTicket(interaction.channel.id)) {
-                return interaction.reply(E.error('❌ Priorität kann nur in einem Ticket-Kanal gesetzt werden.', true));
-            }
-            if (!isTeamMember(interaction.guild, interaction.member)) {
-                return interaction.reply(E.error('❌ Nur das Team darf die Priorität eines Tickets ändern.', true));
-            }
-
-            const level = interaction.values[0];
-            if (!PRIORITIES[level]) {
-                return interaction.reply(E.error('❌ Ungültige Priorität.', true));
-            }
-
+        try {
             await interaction.deferReply();
             const priority = await applyTicketPriority(interaction.channel, level);
 
             await interaction.editReply({
-                embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.`, priority.color)],
+                embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.${renameDelayNote(priority)}`, priority.color)],
             });
-            return;
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Ticket-Priorität');
         }
+        return;
+    }
 
-        if (interaction.customId?.startsWith('tv_')) {
-            try {
-                await handleTempVoice(interaction);
-            } catch (error) {
-                await reportInteractionError(interaction, error, 'TempVoice-System');
-            }
+    if (interaction.customId?.startsWith('tv_')) {
+        try {
+            await handleTempVoice(interaction);
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'TempVoice-System');
         }
+    }
+}
+
+module.exports = {
+    name: Events.InteractionCreate,
+    route,
+
+    /** Gateway-Eingang: läuft über die InteractionRuntime (Dedupe, Auto-Defer, Metriken). */
+    async execute(interaction, client) {
+        const runtime = services.get('interactions', { optional: true });
+        if (runtime) return runtime.handleGateway(interaction);
+        return route(interaction, client);
     },
 };

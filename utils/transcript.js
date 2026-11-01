@@ -1,13 +1,20 @@
 const { AttachmentBuilder } = require('discord.js');
 const fs = require('fs');
+const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
-const { getPriorityFromName, stripPriorityPrefix } = require('./priority');
+const { getPriorityFromName, stripPriorityPrefix, PRIORITIES } = require('./priority');
 const { getViewUrl, getDownloadUrl, getDownloadTextUrl } = require('./publicUrl');
-const { saveTranscriptMeta } = require('./store');
+const { saveTranscriptMeta, DATA_DIR } = require('./store');
 
-const TRANSCRIPTS_DIR = path.join(__dirname, '..', 'data', 'transcripts');
+const TRANSCRIPTS_DIR = path.join(DATA_DIR, 'transcripts');
 if (!fs.existsSync(TRANSCRIPTS_DIR)) fs.mkdirSync(TRANSCRIPTS_DIR, { recursive: true });
+
+/** Priorität bevorzugt aus der Datenbank (Kanalname kann wegen Discords Umbenennungslimit verzögert sein). */
+function resolvePriority(channel, priorityLevel) {
+    if (priorityLevel && PRIORITIES[priorityLevel]) return { level: priorityLevel, ...PRIORITIES[priorityLevel] };
+    return getPriorityFromName(channel.name);
+}
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 
@@ -135,10 +142,13 @@ async function fetchAllMessages(channel, max = 1000) {
     let lastId = null;
 
     while (messages.length < max) {
-        const options = { limit: 100 };
+        // cache: false – Transkript-Nachrichten sollen den Nachrichten-Cache nicht aufblähen.
+        const options = { limit: 100, cache: false };
         if (lastId) options.before = lastId;
 
-        const batch = await channel.messages.fetch(options).catch(() => null);
+        // Fehler werden bewusst weitergereicht: Ein unvollständiges Transkript darf nicht
+        // stillschweigend als vollständig gelten (der Archiv-Job wiederholt den Schritt).
+        const batch = await channel.messages.fetch(options);
         if (!batch || batch.size === 0) break;
 
         messages.push(...batch.values());
@@ -147,6 +157,26 @@ async function fetchAllMessages(channel, max = 1000) {
     }
 
     return messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+}
+
+/** Rollenfarbe defensiv ermitteln: unvollständige Rollendaten dürfen nie das ganze Transkript verhindern. */
+function safeRoleColor(msg) {
+    try {
+        const hex = msg.member?.displayHexColor;
+        return hex && hex !== '#000000' && /^#[0-9a-f]{6}$/i.test(hex) ? hex : '#f2f3f5';
+    } catch {
+        return '#f2f3f5';
+    }
+}
+
+/** Rendert eine Nachricht; schlägt das fehl, erscheint ein Platzhalter statt eines Totalausfalls. */
+function renderMessageRowSafe(msg, prevMsg, byId) {
+    try {
+        return renderMessageRow(msg, prevMsg, byId);
+    } catch (error) {
+        console.error('Transkript-Zeile konnte nicht gerendert werden:', error.message);
+        return `<div class="px-4 py-1 text-xs text-[#949ba4]">[Nachricht ${escapeHtml(msg.id)} von ${escapeHtml(msg.author?.username || 'unbekannt')} konnte nicht dargestellt werden – Inhalt: ${escapeHtml((msg.content || '').slice(0, 2000))}]</div>`;
+    }
 }
 
 function renderMessageRow(msg, prevMsg, byId) {
@@ -172,9 +202,7 @@ function renderMessageRow(msg, prevMsg, byId) {
             : `<div class="flex items-center gap-1.5 text-xs text-[#949ba4] mb-0.5 ml-[52px]"><span>↩</span><span>Antwort auf eine ältere Nachricht</span></div>`;
     }
 
-    const roleColor = msg.member?.displayHexColor && msg.member.displayHexColor !== '#000000'
-        ? msg.member.displayHexColor
-        : '#f2f3f5';
+    const roleColor = safeRoleColor(msg);
 
     const content = msg.content
         ? `<div class="text-sm leading-relaxed break-words">${renderMessageContent(msg)}${msg.editedTimestamp ? '<span class="text-[10px] text-[#949ba4] ml-1">(bearbeitet)</span>' : ''}</div>`
@@ -206,12 +234,12 @@ function renderMessageRow(msg, prevMsg, byId) {
     </div>`;
 }
 
-function renderTranscriptHtml({ channel, messages, id }) {
-    const priority = getPriorityFromName(channel.name);
+function renderTranscriptHtml({ channel, messages, id, priorityLevel }) {
+    const priority = resolvePriority(channel, priorityLevel);
     const displayName = stripPriorityPrefix(channel.name);
     const byId = new Map(messages.map(m => [m.id, m]));
 
-    const rows = messages.map((m, i) => renderMessageRow(m, messages[i - 1], byId)).join('\n');
+    const rows = messages.map((m, i) => renderMessageRowSafe(m, messages[i - 1], byId)).join('\n');
 
     const priorityBadge = priority
         ? `<span class="ml-2 inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full" style="color:#${priority.color.toString(16).padStart(6, '0')};background:#${priority.color.toString(16).padStart(6, '0')}22;border:1px solid #${priority.color.toString(16).padStart(6, '0')}">${priority.emoji} ${escapeHtml(priority.name)}</span>`
@@ -315,8 +343,8 @@ function renderMessagePlain(msg, byId) {
     return lines.join('\n');
 }
 
-function renderTranscriptText({ channel, messages }) {
-    const priority = getPriorityFromName(channel.name);
+function renderTranscriptText({ channel, messages, priorityLevel }) {
+    const priority = resolvePriority(channel, priorityLevel);
     const displayName = stripPriorityPrefix(channel.name);
     const byId = new Map(messages.map(m => [m.id, m]));
 
@@ -334,18 +362,38 @@ function renderTranscriptText({ channel, messages }) {
     return `${header}\n\n${body || '(keine Nachrichten vorhanden)'}\n`;
 }
 
-function saveTranscriptFiles(id, html, text) {
-    fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${id}.html`), html, 'utf8');
-    fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${id}.txt`), text, 'utf8');
+async function saveTranscriptFiles(id, html, text) {
+    await fsp.writeFile(path.join(TRANSCRIPTS_DIR, `${id}.html`), html, 'utf8');
+    await fsp.writeFile(path.join(TRANSCRIPTS_DIR, `${id}.txt`), text, 'utf8');
+}
+
+function transcriptFileBase(channel, ticketNumber) {
+    const safeName = stripPriorityPrefix(channel.name).replace(/[^a-z0-9_-]/gi, '_');
+    return ticketNumber
+        ? `${safeName}-transcript-${String(ticketNumber).padStart(4, '0')}`
+        : `transkript-${safeName}`;
+}
+
+function buildTranscriptResult(id, messageCount, fileBase, html, text) {
+    return {
+        id,
+        messageCount,
+        fileBase,
+        viewUrl: getViewUrl(id),
+        downloadUrl: getDownloadUrl(id),
+        downloadTextUrl: getDownloadTextUrl(id),
+        attachment: new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `${fileBase}.html` }),
+        textAttachment: new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `${fileBase}.txt` }),
+    };
 }
 
 async function generateTranscript(channel, access = {}) {
     const messages = await fetchAllMessages(channel);
     const id = crypto.randomBytes(16).toString('hex');
-    const html = renderTranscriptHtml({ channel, messages, id });
-    const text = renderTranscriptText({ channel, messages });
+    const html = renderTranscriptHtml({ channel, messages, id, priorityLevel: access.priorityLevel });
+    const text = renderTranscriptText({ channel, messages, priorityLevel: access.priorityLevel });
 
-    saveTranscriptFiles(id, html, text);
+    await saveTranscriptFiles(id, html, text);
     saveTranscriptMeta(id, {
         guildId: access.guildId || channel.guild?.id || null,
         openerId: access.openerId || null,
@@ -353,22 +401,16 @@ async function generateTranscript(channel, access = {}) {
         createdAt: Date.now(),
     });
 
-    const safeName = stripPriorityPrefix(channel.name).replace(/[^a-z0-9_-]/gi, '_');
-    const fileBase = access.ticketNumber
-        ? `${safeName}-transcript-${String(access.ticketNumber).padStart(4, '0')}`
-        : `transkript-${safeName}`;
-    const attachment = new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `${fileBase}.html` });
-    const textAttachment = new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `${fileBase}.txt` });
-
-    return {
-        id,
-        messageCount: messages.length,
-        viewUrl: getViewUrl(id),
-        downloadUrl: getDownloadUrl(id),
-        downloadTextUrl: getDownloadTextUrl(id),
-        attachment,
-        textAttachment,
-    };
+    return buildTranscriptResult(id, messages.length, transcriptFileBase(channel, access.ticketNumber), html, text);
 }
 
-module.exports = { generateTranscript, TRANSCRIPTS_DIR };
+/** Lädt ein bereits gespeichertes Transkript erneut (z. B. nach Neustart mitten in der Archivierung). */
+async function loadTranscript(id, fileBase) {
+    const [html, text] = await Promise.all([
+        fsp.readFile(path.join(TRANSCRIPTS_DIR, `${id}.html`), 'utf8'),
+        fsp.readFile(path.join(TRANSCRIPTS_DIR, `${id}.txt`), 'utf8'),
+    ]);
+    return buildTranscriptResult(id, null, fileBase, html, text);
+}
+
+module.exports = { generateTranscript, loadTranscript, transcriptFileBase, TRANSCRIPTS_DIR };

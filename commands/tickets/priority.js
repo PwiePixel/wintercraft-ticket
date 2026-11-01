@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { PRIORITIES, ORDER, applyTicketPriority } = require('../../utils/priority');
+const { PRIORITIES, ORDER, applyTicketPriority, renameDelayNote } = require('../../utils/priority');
 const { getTicket } = require('../../utils/store');
+const { busyMessage } = require('../../tickets/locks');
 const { isTeamMember } = require('../../utils/teamAccess');
 const E = require('../../utils/embeds');
 
@@ -15,15 +16,19 @@ module.exports = {
         }),
 
     async execute(interaction) {
-        if (!getTicket(interaction.channel.id)) {
+        const ticket = getTicket(interaction.channel.id);
+        if (!ticket) {
             return interaction.reply(E.error('❌ Dieser Befehl kann nur in einem Ticket-Kanal ausgeführt werden!', true));
+        }
+        if (busyMessage(ticket)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticket)}`, true));
         }
         if (!isTeamMember(interaction.guild, interaction.member)) {
             return interaction.reply(E.error('❌ Nur das Team darf die Priorität eines Tickets ändern.', true));
         }
 
         const level = interaction.options.getString('stufe');
-        if (!PRIORITIES[level]) {
+        if (!Object.prototype.hasOwnProperty.call(PRIORITIES, level)) {
             return interaction.reply(E.error('❌ Ungültige Priorität.', true));
         }
 
@@ -31,7 +36,7 @@ module.exports = {
         const priority = await applyTicketPriority(interaction.channel, level);
 
         await interaction.editReply({
-            embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.`, priority.color)],
+            embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.${renameDelayNote(priority)}`, priority.color)],
         });
     },
 };

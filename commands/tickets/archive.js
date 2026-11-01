@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { archiveTicket } = require('../../utils/ticket');
 const { getTicket } = require('../../utils/store');
+const { busyMessage } = require('../../tickets/locks');
 const { canArchiveTicket } = require('../../utils/teamAccess');
 const { reportInteractionError } = require('../../utils/interactionError');
 const E = require('../../utils/embeds');
@@ -17,6 +18,9 @@ module.exports = {
         }
         if (!canArchiveTicket(interaction.guild, interaction.member, ticket)) {
             return interaction.reply(E.error('❌ Nur die für dieses Ticket zuständige(n) Rolle(n) oder Administratoren dürfen archivieren.', true));
+        }
+        if (busyMessage(ticket)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticket)}`, true));
         }
 
         try {

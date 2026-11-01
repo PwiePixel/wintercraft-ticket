@@ -3,6 +3,7 @@ const { getTicket, saveTicket, getPanelsByGuild } = require('../../utils/store')
 const { postAccountCard } = require('../../utils/accountLookupCard');
 const { buildCompactEmbed } = require('../../utils/userLookupEmbed');
 const { isTeamMember } = require('../../utils/teamAccess');
+const { ticketLocks, busyMessage } = require('../../tickets/locks');
 const E = require('../../utils/embeds');
 
 function postAccountInfo(channel, userId, guildId) {
@@ -47,6 +48,9 @@ module.exports = {
         if (!isTeamMember(interaction.guild, interaction.member)) {
             return interaction.reply(E.error('❌ Dieser Befehl ist nur für das Team.', true));
         }
+        if (busyMessage(ticket)) {
+            return interaction.reply(E.error(`❌ ${busyMessage(ticket)}`, true));
+        }
 
         const sub = interaction.options.getSubcommand();
 
@@ -84,39 +88,48 @@ module.exports = {
             return interaction.reply(E.error(`❌ Die Rolle **${role.name}** steht über meiner höchsten Rolle. Verschiebe meine Bot-Rolle höher.`, true));
         }
 
-        const oldRoleIds = ticket.roleIds || [];
-
-        if (oldRoleIds.includes(role.id) && (additional || oldRoleIds.length === 1)) {
+        if ((ticket.roleIds || []).includes(role.id) && (additional || (ticket.roleIds || []).length === 1)) {
             return interaction.reply(E.error(`❌ **${role.name}** ist bereits für dieses Ticket zuständig.`, true));
         }
 
-        const newRoleIds = additional
-            ? Array.from(new Set([...oldRoleIds, role.id])).slice(0, 5)
-            : [role.id];
-        const rolesToRemove = additional ? [] : oldRoleIds.filter(id => id !== role.id);
-
         await interaction.deferReply();
 
-        try {
-            for (const oldRoleId of rolesToRemove) {
-                await interaction.channel.permissionOverwrites.delete(oldRoleId).catch(() => {});
+        // Unter der Ticket-Sperre: kein Verschränken mit Schließen/Archivieren/parallelem "move".
+        const outcome = await ticketLocks.run(interaction.channel.id, async () => {
+            const current = getTicket(interaction.channel.id);
+            if (!current || busyMessage(current)) return { error: busyMessage(current) || 'Dieser Kanal ist kein aktives Ticket (mehr).' };
+            const oldRoleIds = current.roleIds || [];
+            const newRoleIds = additional
+                ? Array.from(new Set([...oldRoleIds, role.id])).slice(0, 5)
+                : [role.id];
+            const rolesToRemove = additional ? [] : oldRoleIds.filter(id => id !== role.id);
+
+            try {
+                for (const oldRoleId of rolesToRemove) {
+                    await interaction.channel.permissionOverwrites.delete(oldRoleId).catch(() => {});
+                }
+                await interaction.channel.permissionOverwrites.edit(role.id, {
+                    ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true, ManageMessages: true,
+                });
+            } catch (error) {
+                console.error('Fehler bei /ticket move:', error.message);
+                return { error: 'Die Berechtigungen konnten nicht angepasst werden.' };
             }
-            await interaction.channel.permissionOverwrites.edit(role.id, {
-                ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true, ManageMessages: true,
+
+            const matchedLogChannelId = findMatchingCategoryLogChannel(interaction.guild.id, newRoleIds);
+            saveTicket(interaction.channel.id, {
+                ...current,
+                roleIds: newRoleIds,
+                ...(matchedLogChannelId !== undefined ? { logChannelId: matchedLogChannelId } : {}),
             });
-        } catch (error) {
-            console.error('Fehler bei /ticket move:', error.message);
-            return interaction.editReply(E.error('❌ Die Berechtigungen konnten nicht angepasst werden.'));
-        }
-
-        const matchedLogChannelId = findMatchingCategoryLogChannel(interaction.guild.id, newRoleIds);
-        const logChannelChanged = matchedLogChannelId !== undefined && matchedLogChannelId !== (ticket.logChannelId || null);
-
-        saveTicket(interaction.channel.id, {
-            ...ticket,
-            roleIds: newRoleIds,
-            ...(matchedLogChannelId !== undefined ? { logChannelId: matchedLogChannelId } : {}),
+            return { current, rolesToRemove, matchedLogChannelId };
         });
+
+        if (outcome.error) {
+            return interaction.editReply(E.error(`❌ ${outcome.error}`));
+        }
+        const { rolesToRemove, matchedLogChannelId } = outcome;
+        const logChannelChanged = matchedLogChannelId !== undefined && matchedLogChannelId !== (outcome.current.logChannelId || null);
 
         const summary = additional
             ? `🔀 <@&${role.id}> wurde **zusätzlich** für dieses Ticket zuständig gemacht.`
