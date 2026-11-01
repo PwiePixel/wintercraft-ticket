@@ -17,6 +17,7 @@
 
 const crypto = require('node:crypto');
 const { classifyError } = require('../core/errors');
+const { TimeoutError } = require('../core/async');
 const { moduleLogger } = require('../core/logger');
 const { registry: defaultRegistry } = require('../core/metrics');
 
@@ -64,6 +65,7 @@ class RedisQueue {
             failed: registry.counter('queue_jobs_failed_total', 'Endgültig fehlgeschlagene Jobs (Dead-Letter) nach Typ'),
             retried: registry.counter('queue_jobs_retried_total', 'Erneut eingeplante Jobs nach Typ und Grund'),
             deferred: registry.counter('queue_jobs_deferred_total', 'Zeitversetzt neu eingeplante Jobs (z. B. Umbenennungslimit) nach Typ'),
+            timeouts: registry.counter('queue_job_timeouts_total', 'Jobs, die ihr Zeitlimit überschritten haben (Abbruch angefordert) nach Typ'),
             waitMs: registry.histogram('queue_job_wait_ms', 'Wartezeit vom Fälligwerden bis zum Start in ms (Queue-Latenz)', [1, 5, 10, 50, 100, 250, 500, 1000, 5000, 15000, 60000]),
             runMs: registry.histogram('queue_job_duration_ms', 'Laufzeit der Jobs in ms', [5, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000]),
             length: registry.gauge('queue_length', 'Wartende Jobs (fällig) nach Typ'),
@@ -245,9 +247,14 @@ class RedisQueue {
                 throw new bullmq.DelayedError();
             }
         }
+        // Weiches Zeitlimit (wie im lokalen Treiber): Abbruch anfordern, Ergebnis des Handlers abwarten.
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), def.timeoutMs);
-        timer.unref?.();
+        const timer = setTimeout(() => {
+            controller.abort(new TimeoutError(`Job ${type} überschritt ${def.timeoutMs} ms`, def.timeoutMs));
+            this.m.timeouts.inc({ type });
+            log.warn('Job überschreitet sein Zeitlimit – Abbruch angefordert, Ergebnis wird abgewartet', { jobId: job.id, type, timeoutMs: def.timeoutMs });
+        }, def.timeoutMs);
+        // Bewusst nicht unref(): Ein laufender Job hält den Prozess aktiv, bis er endet oder das Zeitlimit greift.
         const ctx = {
             jobId: job.id,
             attempt: job.attemptsMade + 1,

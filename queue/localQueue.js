@@ -87,6 +87,7 @@ class LocalQueue {
             retried: registry.counter('queue_jobs_retried_total', 'Erneut eingeplante Jobs nach Typ und Grund'),
             deferred: registry.counter('queue_jobs_deferred_total', 'Zeitversetzt neu eingeplante Jobs (z. B. Umbenennungslimit) nach Typ'),
             recovered: registry.counter('queue_jobs_recovered_total', 'Nach Neustart wieder aufgenommene Jobs'),
+            timeouts: registry.counter('queue_job_timeouts_total', 'Jobs, die ihr Zeitlimit überschritten haben (Abbruch angefordert) nach Typ'),
             waitMs: registry.histogram('queue_job_wait_ms', 'Wartezeit vom Fälligwerden bis zum Start in ms (Queue-Latenz)', [1, 5, 10, 50, 100, 250, 500, 1000, 5000, 15000, 60000]),
             runMs: registry.histogram('queue_job_duration_ms', 'Laufzeit der Jobs in ms', [5, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000]),
             length: registry.gauge('queue_length', 'Wartende Jobs (fällig) nach Typ'),
@@ -302,27 +303,38 @@ class LocalQueue {
             },
         };
 
-        const handlerPromise = Promise.resolve().then(() => def.handler(job.payload, ctx));
-        const timed = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                controller.abort(new TimeoutError(`Job ${job.type} überschritt ${def.timeoutMs} ms`, def.timeoutMs));
-                reject(new TimeoutError(`Job ${job.type} überschritt ${def.timeoutMs} ms`, def.timeoutMs));
-            }, def.timeoutMs);
-            timer.unref?.();
-            handlerPromise.then(
-                value => { clearTimeout(timer); resolve(value); },
-                error => { clearTimeout(timer); reject(error); },
-            );
-        });
+        // Weiches Zeitlimit: Nach timeoutMs wird der Abbruch über ctx.signal angefordert und
+        // protokolliert. Über Erfolg/Retry/Dead-Letter wird aber erst entschieden, wenn der
+        // Handler WIRKLICH beendet ist – sonst liefen Wiederholung bzw. onFailed parallel zu
+        // einem noch arbeitenden Handler (z. B. Fehlermeldung, während der Kanal doch entsteht).
+        let timedOut = null;
+        const timer = setTimeout(() => {
+            timedOut = new TimeoutError(`Job ${job.type} überschritt ${def.timeoutMs} ms`, def.timeoutMs);
+            controller.abort(timedOut);
+            this.m.timeouts.inc({ type: job.type });
+            log.warn('Job überschreitet sein Zeitlimit – Abbruch angefordert, Ergebnis wird abgewartet', {
+                jobId: job.id, type: job.type, timeoutMs: def.timeoutMs,
+            });
+        }, def.timeoutMs);
+        // Bewusst nicht unref(): Ein laufender Job hält den Prozess aktiv, bis er endet oder das Zeitlimit greift.
 
-        const run = timed.then(
-            result => this.onSuccess(job, result, now),
-            error => this.onError(job, def, error, now),
-        );
+        const handlerPromise = Promise.resolve().then(() => def.handler(job.payload, ctx));
+        const run = handlerPromise.then(
+            (result) => {
+                clearTimeout(timer);
+                if (timedOut) log.warn('Job nach Zeitüberschreitung doch erfolgreich beendet', { jobId: job.id, type: job.type });
+                return this.onSuccess(job, result, now);
+            },
+            (error) => {
+                clearTimeout(timer);
+                // Bricht der Handler wegen des Abbruchsignals ab, zählt das als Zeitüberschreitung.
+                const effective = timedOut && (error === timedOut || error?.name === 'AbortError') ? timedOut : error;
+                return this.onError(job, def, effective, now);
+            },
+        ).catch(error => log.error('Job-Abschluss fehlgeschlagen', { jobId: job.id, err: error }));
         this.inflight.add(run);
 
-        // Ressourcen erst freigeben, wenn der Handler WIRKLICH beendet ist (auch nach Timeout).
-        Promise.allSettled([run, handlerPromise]).then(() => {
+        run.finally(() => {
             this.inflight.delete(run);
             this.active--;
             def.active--;
