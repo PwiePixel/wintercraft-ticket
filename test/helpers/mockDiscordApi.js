@@ -86,6 +86,11 @@ class MockDiscordApi {
         this.failures = [];
         this.gatewayUrl = 'wss://gateway.discord.gg';
         this.sessionStartLimit = { total: 1000, remaining: 995, reset_after: 3_600_000, max_concurrency: 1 };
+        // Für Installer-Tests: nur dieses Token gilt bei /users/@me und /applications/@me (null = jedes).
+        this.validToken = null;
+        // Application-Flags: Server Members + Message Content (Variante für Bots unter 100 Servern) aktiv.
+        this.applicationFlags = (1 << 15) | (1 << 19);
+        this.redirectUris = [];
         this.inflight = 0;
         this.maxInflight = 0;
     }
@@ -275,6 +280,19 @@ class MockDiscordApi {
         // --- Routen ---
         if (key === 'GET /gateway/bot') {
             return ok(200, { url: this.gatewayUrl, shards: 1, session_start_limit: this.sessionStartLimit });
+        }
+
+        if (pathname === '/users/@me' || pathname === '/applications/@me') {
+            if (this.validToken && req.headers.authorization !== `Bot ${this.validToken}`) {
+                return ok(401, { message: '401: Unauthorized', code: 0 });
+            }
+            if (pathname === '/users/@me' && method === 'GET') return ok(200, this.botUser);
+            if (pathname === '/applications/@me' && method === 'GET') {
+                return ok(200, {
+                    id: this.applicationId, name: this.botUser.username, verify_key: 'ab'.repeat(32),
+                    flags: this.applicationFlags, redirect_uris: this.redirectUris, bot: this.botUser,
+                });
+            }
         }
 
         let m;
