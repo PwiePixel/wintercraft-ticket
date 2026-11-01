@@ -10,13 +10,16 @@ const {
     TextInputBuilder,
     TextInputStyle,
 } = require('discord.js');
-const { getSettings, getBotStatus } = require('./store');
+const { getSettings, getBotStatus, MAX_STAFF_ROLES } = require('./store');
 const E = require('./embeds');
 const MAX_ROLES = 5;
 const ROLE_FIELDS = {
-    ticketStaffRoleId: {
-        label: 'Fallback-Team-Rolle', emoji: '🎭', multi: false,
-        hint: 'Wird als Rückfall-Team-Rolle genutzt (z. B. Pings), falls eine Ticket-Kategorie keine eigene Rolle hat.',
+    ticketStaffRoleIds: {
+        label: 'Standard-Team-Rollen', emoji: '🎭', multi: true, max: MAX_STAFF_ROLES,
+        hint: 'Diese Rollen sehen und bearbeiten **alle Tickets aller Kategorien**: schließen, archivieren, Priorität setzen, ' +
+            'Nutzer hinzufügen und Tickets in eine andere Kategorie verschieben (`/ticket move`). ' +
+            'Hat eine Kategorie keine eigene Team-Rolle, werden sie bei neuen Tickets benachrichtigt. ' +
+            'Bereits bestehende Tickets werden automatisch angepasst.',
     },
     lookupFullAccessRoleIds: {
         label: 'Lookup-Vollzugriff-Rolle(n)', emoji: '🔎', multi: true,
@@ -24,6 +27,13 @@ const ROLE_FIELDS = {
             'Alle anderen Team-Mitglieder sehen nur die Basis-Ansicht (Discord-Name, Minecraft-Name, Art, Status).',
     },
 };
+
+/** Frühere Feldnamen (z. B. in noch offenen Setup-Nachrichten) → aktuelles Feld. */
+const FIELD_ALIASES = { ticketStaffRoleId: 'ticketStaffRoleIds' };
+
+function resolveField(field) {
+    return Object.prototype.hasOwnProperty.call(FIELD_ALIASES, field) ? FIELD_ALIASES[field] : field;
+}
 
 const CHANNEL_FIELDS = {
     ticketCategoryId: {
@@ -73,7 +83,7 @@ function renderOverview(guildId) {
             '-# Alternativ geht das auch einzeln über `/config`. Ticket-Panels & Departments: `/create-panel`, `/department`.'
         )
         .addFields(
-            { name: '🎭 Fallback-Team-Rolle', value: rl(s.ticketStaffRoleId), inline: true },
+            { name: '🎭 Standard-Team-Rollen', value: rlList(s.ticketStaffRoleIds), inline: true },
             { name: '🔎 Lookup-Vollzugriff', value: rlList(s.lookupFullAccessRoleIds), inline: true },
             { name: '📁 Ticket-Kategorie', value: ch(s.ticketCategoryId), inline: true },
             { name: '📄 Ticket-Log-Kanal', value: ch(s.ticketLogChannelId), inline: true },
@@ -85,7 +95,7 @@ function renderOverview(guildId) {
 
     const rows = [
         new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId('setup_edit_ticketStaffRoleId').setLabel('Team-Rolle').setEmoji('🎭').setStyle(ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId('setup_edit_ticketStaffRoleIds').setLabel('Team-Rollen').setEmoji('🎭').setStyle(ButtonStyle.Secondary),
             new ButtonBuilder().setCustomId('setup_edit_lookupFullAccessRoleIds').setLabel('Lookup-Voll-Rolle(n)').setEmoji('🔎').setStyle(ButtonStyle.Secondary),
             new ButtonBuilder().setCustomId('setup_edit_ticketCategoryId').setLabel('Ticket-Kategorie').setEmoji('📁').setStyle(ButtonStyle.Secondary),
             new ButtonBuilder().setCustomId('setup_edit_ticketLogChannelId').setLabel('Ticket-Log').setEmoji('📄').setStyle(ButtonStyle.Secondary),
@@ -114,11 +124,15 @@ function renderRoleEditor(guildId, field) {
         .setTitle(`${meta.emoji} ${meta.label}`)
         .setDescription(`${meta.hint}\n\n**Aktuell:** ${meta.multi ? rlList(current) : rl(current)}`);
 
+    const max = meta.multi ? (meta.max || MAX_ROLES) : 1;
     const select = new RoleSelectMenuBuilder()
         .setCustomId(`setup_select_${field}`)
         .setPlaceholder(`${meta.label} wählen...`)
         .setMinValues(meta.multi ? 0 : 1)
-        .setMaxValues(meta.multi ? MAX_ROLES : 1);
+        .setMaxValues(max);
+    // Aktuelle Auswahl vorbelegen: Rollen ergänzen/abwählen statt alles neu zu wählen.
+    const preselected = (meta.multi ? current || [] : [current]).filter(Boolean).slice(0, max);
+    if (preselected.length) select.setDefaultRoles(preselected);
 
     const rows = [
         new ActionRowBuilder().addComponents(select),
@@ -236,6 +250,7 @@ function renderFinal() {
 module.exports = {
     MAX_ROLES,
     ROLE_FIELDS,
+    resolveField,
     CHANNEL_FIELDS,
     ACTIVITY_TYPES,
     describeStatus,

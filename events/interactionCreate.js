@@ -52,8 +52,10 @@ const {
     finalizeDepartment,
 } = require('../utils/departmentBuilder');
 const {
+    MAX_ROLES: SETUP_MAX_ROLES,
     ROLE_FIELDS: SETUP_ROLE_FIELDS,
     CHANNEL_FIELDS: SETUP_CHANNEL_FIELDS,
+    resolveField: resolveSetupField,
     ACTIVITY_TYPES,
     renderOverview: renderSetupOverview,
     renderRoleEditor: renderSetupRoleEditor,
@@ -65,6 +67,7 @@ const {
 } = require('../utils/setupWizard');
 const { applyBotPresence } = require('../utils/botPresence');
 const { isTeamMember, canArchiveTicket } = require('../utils/teamAccess');
+const { scheduleStaffRoleSync } = require('../utils/ticket');
 const E = require('../utils/embeds');
 const { reportInteractionError } = require('../utils/interactionError');
 const DRAFT_EXPIRED = E.warn('⏳ Dieser Entwurf ist abgelaufen. Starte neu mit `/create-panel`.', true);
@@ -424,6 +427,15 @@ function setupErrorView(message) {
     };
 }
 
+/** Nach einer Änderung der Standard-Team-Rollen: bestehende Tickets im Hintergrund anpassen. */
+async function syncStaffRolesAfterChange(guildId) {
+    try {
+        await scheduleStaffRoleSync(guildId);
+    } catch (error) {
+        console.error('Abgleich der Standard-Team-Rollen konnte nicht eingeplant werden:', error.message);
+    }
+}
+
 async function handleSetupWizard(interaction, client) {
     const cid = interaction.customId;
     const guildId = interaction.guild.id;
@@ -445,7 +457,7 @@ async function handleSetupWizard(interaction, client) {
     }
 
     if (interaction.isButton() && cid.startsWith('setup_edit_')) {
-        const field = cid.slice('setup_edit_'.length);
+        const field = resolveSetupField(cid.slice('setup_edit_'.length));
         if (field === 'botStatus') return interaction.editReply(renderSetupStatusEditor(guildId));
         if (hasOwn(SETUP_ROLE_FIELDS, field)) return interaction.editReply(renderSetupRoleEditor(guildId, field));
         if (hasOwn(SETUP_CHANNEL_FIELDS, field)) return interaction.editReply(renderSetupChannelEditor(guildId, field));
@@ -453,7 +465,7 @@ async function handleSetupWizard(interaction, client) {
     }
 
     if (interaction.isButton() && cid.startsWith('setup_reset_')) {
-        const field = cid.slice('setup_reset_'.length);
+        const field = resolveSetupField(cid.slice('setup_reset_'.length));
         if (field === 'botStatus') {
             setBotStatus(null);
             applyBotPresence(client, null);
@@ -461,6 +473,7 @@ async function handleSetupWizard(interaction, client) {
         }
         if (hasOwn(SETUP_ROLE_FIELDS, field)) {
             updateSettings(guildId, { [field]: SETUP_ROLE_FIELDS[field].multi ? [] : null });
+            if (field === 'ticketStaffRoleIds') await syncStaffRolesAfterChange(guildId);
             return interaction.editReply(renderSetupRoleEditor(guildId, field));
         }
         if (hasOwn(SETUP_CHANNEL_FIELDS, field)) {
@@ -480,10 +493,16 @@ async function handleSetupWizard(interaction, client) {
     }
 
     if (interaction.isRoleSelectMenu() && cid.startsWith('setup_select_')) {
-        const field = cid.slice('setup_select_'.length);
+        const field = resolveSetupField(cid.slice('setup_select_'.length));
         const meta = hasOwn(SETUP_ROLE_FIELDS, field) ? SETUP_ROLE_FIELDS[field] : null;
         if (!meta) return;
-        updateSettings(guildId, { [field]: meta.multi ? interaction.values.slice(0, 5) : (interaction.values[0] || null) });
+        // @everyone und vom System verwaltete Rollen (Bots, Booster) sind keine Team-Rollen.
+        const values = field !== 'ticketStaffRoleIds' ? interaction.values : interaction.values.filter(id => {
+            const role = interaction.guild.roles.cache.get(id);
+            return id !== guildId && !role?.managed;
+        });
+        updateSettings(guildId, { [field]: meta.multi ? values.slice(0, meta.max || SETUP_MAX_ROLES) : (values[0] || null) });
+        if (field === 'ticketStaffRoleIds') await syncStaffRolesAfterChange(guildId);
         return interaction.editReply(renderSetupRoleEditor(guildId, field));
     }
 
@@ -705,6 +724,17 @@ async function handleTempVoice(interaction) {
  * Wird von der InteractionRuntime für Gateway- UND HTTP-Interactions aufgerufen.
  */
 async function route(interaction, client) {
+    if (interaction.isAutocomplete()) {
+        const command = client.commands.get(interaction.commandName);
+        if (!command?.autocomplete) return;
+        try {
+            await command.autocomplete(interaction);
+        } catch (error) {
+            console.error(`Autocomplete für /${interaction.commandName} fehlgeschlagen:`, error.message);
+        }
+        return;
+    }
+
     if (interaction.isChatInputCommand()) {
         const command = client.commands.get(interaction.commandName);
         if (!command) return;

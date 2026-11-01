@@ -16,7 +16,7 @@
  *    Job-Schlüssel dedupliziert.
  */
 
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, OverwriteType } = require('discord.js');
 const {
     getSettings, getTicket, updateTicket, deleteTicket, addTicketHistory, getAllTicketsFlat, incrementDailyStat,
 } = require('./store');
@@ -38,6 +38,12 @@ const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const JOB_ARCHIVE = 'ticket.archive';
 const JOB_DELETE_CHANNEL = 'ticket.deleteChannel';
 const JOB_RENAME = 'ticket.rename';
+const JOB_SYNC_STAFF_ROLES = 'ticket.syncStaffRoles';
+
+/** Rechte einer Team-Rolle im Ticket-Kanal (entspricht STAFF_PERMS bei der Erstellung). */
+const STAFF_OVERWRITE = {
+    ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true, ManageMessages: true,
+};
 
 const archived = registry.counter('tickets_archived_total', 'Archivierte Tickets nach Ergebnis (deleted, locked)');
 const closed = registry.counter('tickets_closed_total', 'Weich geschlossene Tickets');
@@ -456,6 +462,88 @@ async function getOrCreateStaffThread(channel, member) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Standard-Team-Rollen in bestehenden Ticket-Kanälen abgleichen
+// ---------------------------------------------------------------------------
+
+/** Ticket mit noch bestehendem, bearbeitbarem Kanal (nicht im Archiv-Vorgang). */
+function isLiveTicket(ticket) {
+    return ticket?.status === undefined || ticket.status === 'open' || ticket.status === 'closed';
+}
+
+function sameRoleSet(a, b) {
+    const x = [...new Set(a || [])].sort();
+    const y = [...new Set(b || [])].sort();
+    return x.length === y.length && x.every((id, i) => id === y[i]);
+}
+
+/**
+ * Plant für jedes Ticket eines Servers einen Abgleich der Standard-Team-Rollen ein
+ * (nach einer Änderung der Einstellung bzw. einmalig nach dem Update für Bestandstickets).
+ * Ein Job pro Kanal – Discord-Aufrufe laufen gedrosselt über die Queue.
+ * @returns {Promise<number>} Anzahl eingeplanter Abgleiche
+ */
+async function scheduleStaffRoleSync(guildId, { onlyChanged = true } = {}) {
+    const queue = services.get('queue', { optional: true });
+    if (!queue) return 0;
+    const desired = getSettings(guildId).ticketStaffRoleIds;
+    let scheduled = 0;
+    for (const ticket of getAllTicketsFlat()) {
+        if (ticket.guildId !== guildId || !isLiveTicket(ticket)) continue;
+        if (onlyChanged && sameRoleSet(ticket.staffRoleIdsApplied, desired)) continue;
+        await queue.enqueue(JOB_SYNC_STAFF_ROLES, { channelId: ticket.channelId, guildId }, {
+            key: `ticket-staffroles:${ticket.channelId}`,
+            groupKey: `ticket:${ticket.channelId}`,
+            // Ändert sich die Einstellung während eines laufenden Abgleichs, wird genau einmal nachgezogen.
+            rerunIfRunning: true,
+        });
+        scheduled++;
+    }
+    if (scheduled) log.info('Standard-Team-Rollen werden in bestehenden Tickets abgeglichen', { guildId, tickets: scheduled });
+    return scheduled;
+}
+
+/** Job "ticket.syncStaffRoles": trägt Standard-Team-Rollen ein bzw. entfernt nicht mehr gewählte. */
+async function runSyncStaffRolesJob({ channelId, guildId }) {
+    const client = services.get('client');
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) throw new RetryableJobError('Guild nicht im Cache');
+
+    return ticketLocks.run(channelId, async () => {
+        const ticket = getTicket(channelId);
+        if (!ticket || !isLiveTicket(ticket)) return { skipped: 'not_live' };
+        const channel = guild.channels.cache.get(channelId);
+        if (!channel) return { skipped: 'channel_missing' };
+
+        const desired = getSettings(guildId).ticketStaffRoleIds.filter(id => guild.roles.cache.has(id));
+        const keep = new Set([...(ticket.roleIds || []), ...desired]);
+        // Maßgeblich ist der eigene Datensatz, nicht der Kanal-Cache: discord.js aktualisiert
+        // Rechte-Überschreibungen erst über ein späteres Gateway-Event (CHANNEL_UPDATE).
+        const applied = new Set(ticket.staffRoleIdsApplied || []);
+        let added = 0;
+        let removed = 0;
+
+        for (const roleId of desired) {
+            if (applied.has(roleId)) continue;
+            await channel.permissionOverwrites.edit(roleId, STAFF_OVERWRITE, { type: OverwriteType.Role, reason: 'Standard-Team-Rolle' });
+            added++;
+        }
+        // Nur Rollen entfernen, die der Bot selbst als Standard-Team-Rolle eingetragen hat –
+        // und nie die zuständige(n) Rolle(n) der Kategorie.
+        for (const roleId of applied) {
+            if (keep.has(roleId)) continue;
+            try {
+                await channel.permissionOverwrites.delete(roleId, 'Keine Standard-Team-Rolle mehr');
+                removed++;
+            } catch (error) {
+                if (error?.code !== 10009 && error?.code !== 10011) throw error; // bereits entfernt bzw. Rolle gelöscht
+            }
+        }
+        updateTicket(channelId, { staffRoleIdsApplied: desired });
+        return { added, removed };
+    });
+}
+
 /** Nach so vielen endgültig fehlgeschlagenen Archivierungen wird nicht mehr automatisch archiviert. */
 const MAX_AUTO_ARCHIVE_FAILURES = 3;
 /** Wartezeit bis zum nächsten automatischen Versuch nach einem Fehlschlag. */
@@ -499,6 +587,7 @@ function registerLifecycleJobs(queue) {
         concurrency: 2, maxAttempts: 8, backoff: { baseMs: 2000, maxMs: 5 * 60 * 1000 }, onFailed: onDeleteFailed,
     });
     queue.register(JOB_RENAME, runRenameJob, { concurrency: 2, maxAttempts: 3, backoff: { baseMs: 5000, maxMs: 60_000 } });
+    queue.register(JOB_SYNC_STAFF_ROLES, runSyncStaffRolesJob, { concurrency: 2, maxAttempts: 5, backoff: { baseMs: 2000, maxMs: 60_000 } });
 }
 
 module.exports = {
@@ -512,6 +601,9 @@ module.exports = {
     runArchiveJob,
     runDeleteChannelJob,
     runRenameJob,
+    runSyncStaffRolesJob,
+    scheduleStaffRoleSync,
+    STAFF_OVERWRITE,
     onArchiveFailed,
     isAutoArchiveDue,
     MAX_AUTO_ARCHIVE_FAILURES,
@@ -522,4 +614,5 @@ module.exports = {
     JOB_ARCHIVE,
     JOB_DELETE_CHANNEL,
     JOB_RENAME,
+    JOB_SYNC_STAFF_ROLES,
 };

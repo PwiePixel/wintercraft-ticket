@@ -1,7 +1,7 @@
 const { Events } = require('discord.js');
 const { getBotStatus, pruneTicketCreations } = require('../utils/store');
 const { applyBotPresence } = require('../utils/botPresence');
-const { sweepAutoArchive, SWEEP_INTERVAL_MS } = require('../utils/ticket');
+const { sweepAutoArchive, scheduleStaffRoleSync, SWEEP_INTERVAL_MS } = require('../utils/ticket');
 const { recoverTicketCreations } = require('../tickets/creation');
 const { sweepTempVoices } = require('../utils/tempvoice');
 const { pruneExpiredDrafts: prunePanelDrafts } = require('../utils/panelBuilder');
@@ -62,6 +62,11 @@ module.exports = {
         // Wiederaufnahme nach Neustart (Szenario F) und Aufräumen von Downtime-Lücken.
         await step('Ticket-Erstellungen wiederaufnehmen', () => recoverTicketCreations());
         await step('TempVoice bereinigen', () => sweepTempVoices(client));
+        // Standard-Team-Rollen in Bestandstickets eintragen (z. B. nach dem Update von der früheren
+        // "Fallback-Team-Rolle") – nur dort, wo noch etwas fehlt.
+        await step('Standard-Team-Rollen abgleichen', async () => {
+            for (const guildId of client.guilds.cache.keys()) await scheduleStaffRoleSync(guildId);
+        });
 
         await step('Auto-Archiv-Sweep', () => sweepAutoArchive(client));
         setInterval(() => {

@@ -439,7 +439,11 @@ const has = (obj, key) => obj != null && typeof key === 'string' && Object.proto
 // ---------------------------------------------------------------------------
 
 const DEFAULT_SETTINGS = {
+    // Alt: einzelne "Fallback-Team-Rolle". Bleibt als Spiegel der ersten Standard-Team-Rolle erhalten
+    // (Rückweg auf ältere Versionen), maßgeblich ist ticketStaffRoleIds.
     ticketStaffRoleId: null,
+    // Standard-Team-Rollen: Zugriff auf alle Tickets aller Kategorien (Bearbeiten, Verschieben, Schließen, Archivieren).
+    ticketStaffRoleIds: [],
     ticketLogChannelId: null,
     ticketCategoryId: null,
     modLogChannelId: null,
@@ -455,14 +459,45 @@ const DEFAULT_SETTINGS = {
 
 const DEFAULT_EMBED_COLOR = 0x3498db;
 
+/** Höchstzahl der Standard-Team-Rollen (Discord-Auswahlmenüs erlauben bis zu 25). */
+const MAX_STAFF_ROLES = 10;
+const SNOWFLAKE = /^\d{17,20}$/;
+
+function uniqueRoleIds(ids) {
+    return [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && SNOWFLAKE.test(id)))];
+}
+
+/**
+ * Übernimmt die frühere Einzelrolle (ticketStaffRoleId) verlustfrei in die Liste der
+ * Standard-Team-Rollen, solange die Liste noch nie gespeichert wurde. Eine bewusst
+ * geleerte Liste bleibt leer.
+ */
+function withStaffRoleList(stored) {
+    if (!stored || has(stored, 'ticketStaffRoleIds')) return stored;
+    return { ...stored, ticketStaffRoleIds: stored.ticketStaffRoleId ? [stored.ticketStaffRoleId] : [] };
+}
+
 function getSettings(guildId) {
-    return { ...DEFAULT_SETTINGS, ...(has(db.settings, guildId) ? db.settings[guildId] : {}) };
+    const stored = has(db.settings, guildId) ? withStaffRoleList(db.settings[guildId]) : {};
+    const settings = { ...DEFAULT_SETTINGS, ...stored };
+    settings.ticketStaffRoleIds = uniqueRoleIds(settings.ticketStaffRoleIds);
+    return settings;
 }
 
 function updateSettings(guildId, patch) {
-    db.settings[guildId] = { ...DEFAULT_SETTINGS, ...(has(db.settings, guildId) ? db.settings[guildId] : {}), ...patch };
+    const current = has(db.settings, guildId) ? withStaffRoleList(db.settings[guildId]) : {};
+    const next = { ...DEFAULT_SETTINGS, ...current, ...patch };
+    if (has(patch, 'ticketStaffRoleIds')) {
+        next.ticketStaffRoleIds = uniqueRoleIds(patch.ticketStaffRoleIds).slice(0, MAX_STAFF_ROLES);
+    } else if (has(patch, 'ticketStaffRoleId')) {
+        // Altes Einzelfeld (z. B. "Zurücksetzen"): wirkt auf die ganze Liste.
+        next.ticketStaffRoleIds = patch.ticketStaffRoleId ? [patch.ticketStaffRoleId] : [];
+    }
+    next.ticketStaffRoleIds = uniqueRoleIds(next.ticketStaffRoleIds);
+    next.ticketStaffRoleId = next.ticketStaffRoleIds[0] || null;
+    db.settings[guildId] = next;
     save();
-    return db.settings[guildId];
+    return next;
 }
 
 function getEmbedColor(guildId) {
@@ -860,6 +895,7 @@ module.exports = {
     DATA_DIR,
     DB_FILE,
     SCHEMA_VERSION,
+    MAX_STAFF_ROLES,
     getSettings,
     updateSettings,
     getEmbedColor,

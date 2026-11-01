@@ -90,6 +90,27 @@ function findChannelByMarker(guild, creation) {
     return guild.channels.cache.find(c => c.type === ChannelType.GuildText && typeof c.topic === 'string' && c.topic.includes(marker)) || null;
 }
 
+/** Nur Rollen, die es auf dem Server (noch) gibt – eine gelöschte Rolle würde die Kanalerstellung scheitern lassen. */
+function existingRoles(guild, roleIds) {
+    return [...new Set(roleIds || [])].filter(id => guild.roles.cache.has(id));
+}
+
+/**
+ * Rollen für ein Ticket: zuständige Rolle(n) der Kategorie und die Standard-Team-Rollen
+ * (Zugriff auf alle Tickets). Benachrichtigt wird die Kategorie – hat sie keine eigene
+ * Rolle, übernehmen die Standard-Team-Rollen (frühere "Fallback-Team-Rolle").
+ */
+function ticketRoles(guild, creation) {
+    const categoryRoles = existingRoles(guild, creation.roleIds);
+    const defaultRoles = existingRoles(guild, store.getSettings(guild.id).ticketStaffRoleIds);
+    return {
+        categoryRoles,
+        defaultRoles,
+        accessRoles: [...new Set([...categoryRoles, ...defaultRoles])],
+        notifyRoles: categoryRoles.length ? categoryRoles : defaultRoles,
+    };
+}
+
 function childCount(guild, categoryId) {
     return guild.channels.cache.filter(c => c.parentId === categoryId).size;
 }
@@ -313,8 +334,10 @@ async function runSetupSteps(guild, channel, creation) {
     const setup = { ...(ticket?.setup || {}) };
     const persist = () => store.updateTicket(channel.id, { setup: { ...setup } });
 
+    const { notifyRoles } = ticketRoles(guild, creation);
+
     if (!setup.welcomeMessageId) {
-        const welcomeContainer = buildTicketWelcomeContainer(guild.id, creation.userId, creation.categoryLabel, creation.roleIds, {
+        const welcomeContainer = buildTicketWelcomeContainer(guild.id, creation.userId, creation.categoryLabel, notifyRoles, {
             ticketNumber: creation.ticketNumber,
             userTicketCount: creation.userTicketCount,
         });
@@ -329,9 +352,9 @@ async function runSetupSteps(guild, channel, creation) {
         persist();
     }
 
-    if (creation.roleIds.length > 0 && !setup.pinged) {
-        const mention = creation.roleIds.map(id => `<@&${id}>`).join(' ');
-        const ping = await channel.send({ content: mention, allowedMentions: { roles: creation.roleIds } });
+    if (notifyRoles.length > 0 && !setup.pinged) {
+        const mention = notifyRoles.map(id => `<@&${id}>`).join(' ');
+        const ping = await channel.send({ content: mention, allowedMentions: { roles: notifyRoles } });
         setup.pinged = true;
         persist();
         ping.delete().catch(() => {});
@@ -412,7 +435,8 @@ async function runCreateJob({ creationId }, ctx) {
                         permissionOverwrites: [
                             { id: guild.id, deny: [PermissionFlagsBits.ViewChannel], type: OverwriteType.Role },
                             { id: creation.userId, allow: OPENER_PERMS, type: OverwriteType.Member },
-                            ...creation.roleIds.map(roleId => ({ id: roleId, allow: STAFF_PERMS, type: OverwriteType.Role })),
+                            // Zuständige Kategorie-Rolle(n) + Standard-Team-Rollen (Zugriff auf alle Tickets).
+                            ...ticketRoles(guild, creation).accessRoles.map(roleId => ({ id: roleId, allow: STAFF_PERMS, type: OverwriteType.Role })),
                         ],
                         reason: `Support-Ticket von ${creation.userTag}`,
                     });
@@ -453,6 +477,8 @@ async function runCreateJob({ creationId }, ctx) {
                 createdAt: Date.now(),
                 creationId,
                 setup: {},
+                // Welche Standard-Team-Rollen im Kanal eingetragen sind (Grundlage für spätere Abgleiche).
+                staffRoleIdsApplied: ticketRoles(guild, creation).defaultRoles.filter(id => channel.permissionOverwrites.cache.has(id)),
             });
         }
         creation = store.updateTicketCreation(creationId, { channelId: channel.id });

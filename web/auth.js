@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { PermissionFlagsBits } = require('discord.js');
 const { BASE_URL, getAuthCallbackUrl } = require('../utils/publicUrl');
-const { isTeamMember } = require('../utils/teamAccess');
+const { isTeamMember, isDefaultTeamMember } = require('../utils/teamAccess');
 const { getMember } = require('../rest/memberLookup');
 const DISCORD_API = 'https://discord.com/api/v10';
 
@@ -34,6 +34,8 @@ async function canAccessTranscript(guild, userId, meta) {
     if (member.permissions.has(PermissionFlagsBits.Administrator) || member.permissions.has(PermissionFlagsBits.ManageGuild)) {
         return true;
     }
+    // Standard-Team-Rollen sehen die Transkripte aller Kategorien.
+    if (isDefaultTeamMember(guild, member)) return true;
     return (meta.roleIds || []).some(roleId => member.roles.cache.has(roleId));
 }
 
