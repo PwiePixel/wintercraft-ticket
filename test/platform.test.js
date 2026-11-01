@@ -62,6 +62,30 @@ describe('Datenbank (db.json)', () => {
         assert.equal(fs.readFileSync(path.join(dir, preserved[0]), 'utf8'), '{"settings": {"g": ');
     });
 
+    test('Fehlende oder leere db.json → Wiederherstellung aus Backup statt leerer Datenbank', () => {
+        for (const variant of ['missing', 'empty']) {
+            const dir = fs.mkdtempSync(path.join(dataDir, `${variant}-`));
+            fs.writeFileSync(path.join(dir, 'db.json.bak'), JSON.stringify({ settings: { g: { embedColor: 456 } }, meta: { schemaVersion: 2 } }));
+            if (variant === 'empty') fs.writeFileSync(path.join(dir, 'db.json'), '');
+            const result = runStoreProcess(dir, "const s=require('./utils/store'); s.flush().then(()=>console.log(JSON.stringify({c: s.getSettings('g').embedColor, h: s.getStoreHealth()})));");
+            assert.equal(result.status, 0, result.stderr);
+            const out = JSON.parse(result.stdout.trim().split('\n').pop());
+            assert.equal(out.c, 456, `${variant}: Daten aus Backup geladen`);
+            assert.equal(out.h.recoveredFromBackup, true);
+            const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'db.json'), 'utf8'));
+            assert.equal(onDisk.settings.g.embedColor, 456, `${variant}: wiederhergestellte Daten gespeichert`);
+        }
+    });
+
+    test('Neuinstallation ohne Backups startet mit leerer Datenbank', () => {
+        const dir = fs.mkdtempSync(path.join(dataDir, 'fresh-'));
+        const result = runStoreProcess(dir, "const s=require('./utils/store'); s.flush().then(()=>console.log(JSON.stringify({h: s.getStoreHealth(), panels: Object.keys(s.getAllPanels ? s.getAllPanels() : {}).length})));");
+        assert.equal(result.status, 0, result.stderr);
+        const out = JSON.parse(result.stdout.trim().split('\n').pop());
+        assert.equal(out.h.recoveredFromBackup, false);
+        assert.ok(fs.existsSync(path.join(dir, 'db.json')));
+    });
+
     test('Migration v1 → v2 erstellt vorher ein Backup und erhält alle Daten', () => {
         const dir = fs.mkdtempSync(path.join(dataDir, 'migrate-'));
         const v1 = { settings: { g: { ticketCategoryId: '1' } }, tickets: { c: { guildId: 'g', status: 'open' } }, ticketCounters: { g: { cat: 41 } } };
@@ -102,6 +126,26 @@ describe('Logging ohne Secrets', () => {
         assert.ok(!text.includes('aW50ZXJhY3Rpb246MTIz'));
         assert.ok(!text.includes('abcdef1234567890'));
         assert.ok(!text.includes('max.mustermann@'));
+    });
+
+    test('Bot-Token mit 17-stelliger ID und camelCase-Schlüssel werden redigiert', () => {
+        const idSegment = Buffer.from('12345678901234567').toString('base64').replace(/=+$/, '');
+        assert.equal(idSegment.length, 23);
+        const token = [idSegment, 'GaBcDe', 'abcdefghijklmnopqrstuvwxyz0'].join('.');
+        assert.ok(!redactString(`Login mit ${token} fehlgeschlagen`).includes(token));
+
+        const lines = [];
+        const logger = createLogger({ level: 'debug', format: 'json', stdout: { write: l => lines.push(l) }, stderr: { write: l => lines.push(l) } });
+        logger.info('Konfiguration', {
+            accessToken: 'a1', clientSecret: 'b2', botToken: 'c3', apiKey: 'd4', sessionSecret: 'e5', metricsToken: 'f6',
+            refresh_token: 'g7', dbPassword: 'h8', userId: '123456789012345678', status: 'ok',
+        });
+        const entry = JSON.parse(lines[0]);
+        for (const key of ['accessToken', 'clientSecret', 'botToken', 'apiKey', 'sessionSecret', 'metricsToken', 'refresh_token', 'dbPassword']) {
+            assert.equal(entry[key], '[REDACTED]', key);
+        }
+        assert.equal(entry.userId, '123456789012345678', 'harmlose Felder bleiben erhalten');
+        assert.equal(entry.status, 'ok');
     });
 
     test('sensible Felder werden in strukturierten Logs ersetzt', () => {

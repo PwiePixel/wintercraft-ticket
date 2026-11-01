@@ -19,6 +19,16 @@ const crypto = require('node:crypto');
 const DISCORD_EPOCH = 1420070400000n;
 let snowflakeCounter = 0n;
 
+/** Discord-Limit für Kanäle pro Kategorie. */
+const CATEGORY_CHILD_LIMIT = 50;
+
+/** Textkanal-Namen normalisiert Discord (Kleinbuchstaben, Leerzeichen → "-"). */
+function normalizeChannelName(type, name) {
+    if (typeof name !== 'string') return name;
+    if (type !== 0 && type !== 5) return name;
+    return name.toLowerCase().replace(/\s+/g, '-');
+}
+
 function snowflake() {
     snowflakeCounter = (snowflakeCounter + 1n) % 4096n;
     return (((BigInt(Date.now()) - DISCORD_EPOCH) << 22n) | snowflakeCounter).toString();
@@ -68,6 +78,7 @@ class MockDiscordApi {
         this.users = new Map();
         this.callbacks = [];
         this.webhookEdits = [];
+        this.webhookDeletes = [];
         this.followUps = [];
         this.limits = new Map(); // "METHOD template" -> { limit, windowMs, global?: boolean }
         this.buckets = new Map(); // key -> { remaining, resetAt }
@@ -256,13 +267,26 @@ class MockDiscordApi {
 
         let m;
         if (method === 'POST' && (m = /^\/guilds\/(\d+)\/channels$/.exec(pathname))) {
+            const type = body.type ?? 0;
+            const parentId = body.parent_id ?? null;
+            if (parentId) {
+                // Discord-Limit: höchstens 50 Kanäle pro Kategorie (Antwort wie bei Discord: 400 / 50035 mit Feldfehler).
+                const children = [...this.channels.values()].filter(c => c.parent_id === parentId).length;
+                if (children >= CATEGORY_CHILD_LIMIT) {
+                    return ok(400, {
+                        message: 'Invalid Form Body',
+                        code: 50035,
+                        errors: { parent_id: { _errors: [{ code: 'CHANNEL_PARENT_MAX_CHANNELS', message: `Maximum number of channels in category reached (${CATEGORY_CHILD_LIMIT})` }] } },
+                    });
+                }
+            }
             const channel = {
                 id: snowflake(),
-                type: body.type ?? 0,
+                type,
                 guild_id: m[1],
-                name: body.name,
+                name: normalizeChannelName(type, body.name),
                 topic: body.topic ?? null,
-                parent_id: body.parent_id ?? null,
+                parent_id: parentId,
                 position: this.channels.size,
                 permission_overwrites: (body.permission_overwrites || []).map(o => ({ id: o.id, type: o.type ?? 0, allow: String(o.allow ?? '0'), deny: String(o.deny ?? '0') })),
                 nsfw: false,
@@ -278,6 +302,7 @@ class MockDiscordApi {
             const channel = this.channels.get(m[1]) || { id: m[1], type: 0, guild_id: null, name: 'unknown', permission_overwrites: [] };
             if (method === 'PATCH') {
                 Object.assign(channel, body);
+                if (typeof body.name === 'string') channel.name = normalizeChannelName(channel.type, body.name);
                 this.channels.set(m[1], channel);
                 return ok(200, channel);
             }
@@ -320,16 +345,22 @@ class MockDiscordApi {
             this.callbacks.push({ id: m[1], token: m[2], body, at: Date.now() });
             return ok(204);
         }
-        if ((m = /^\/webhooks\/(\d+)\/([^/]+)\/messages\/(%40original|@original)$/.exec(pathname))) {
+        if ((m = /^\/webhooks\/(\d+)\/([^/]+)\/messages\/(%40original|@original|\d+)$/.exec(pathname))) {
+            const messageId = m[3] === '%40original' ? '@original' : m[3];
             if (method === 'PATCH') {
-                this.webhookEdits.push({ token: m[2], body, at: Date.now() });
+                this.webhookEdits.push({ token: m[2], messageId, body, at: Date.now() });
                 return ok(200, this.message('0', body || {}));
             }
             if (method === 'GET') return ok(200, this.message('0', {}));
+            if (method === 'DELETE') {
+                this.webhookDeletes.push({ token: m[2], messageId, at: Date.now() });
+                return ok(204);
+            }
         }
         if ((m = /^\/webhooks\/(\d+)\/([^/]+)$/.exec(pathname)) && method === 'POST') {
-            this.followUps.push({ token: m[2], body, at: Date.now() });
-            return ok(200, this.message('0', body || {}));
+            const message = this.message('0', body || {});
+            this.followUps.push({ token: m[2], body, messageId: message.id, wait: url.searchParams.get('wait'), at: Date.now() });
+            return ok(200, message);
         }
         if ((m = /^\/guilds\/(\d+)\/members\/(\d+)$/.exec(pathname))) {
             if (method === 'GET') {

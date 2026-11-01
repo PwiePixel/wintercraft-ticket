@@ -4,11 +4,17 @@ require('./helpers/env');
 
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
+const express = require('express');
 const { MessageFlags } = require('discord.js');
 const { createVerifier } = require('../interactions/verify');
 const { createInteraction } = require('../interactions/factory');
+const { createDeduper } = require('../interactions/dedupe');
+const { buildInteractionsRouter } = require('../interactions/httpEndpoint');
 const { createHarness } = require('./helpers/harness');
 const fx = require('./helpers/fixtures');
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 describe('Ed25519-Signaturprüfung', () => {
     const signer = fx.createSigner();
@@ -69,6 +75,28 @@ describe('HTTP-Interactions-Endpoint', () => {
                     return undefined;
                 }
                 if (id === 'silent') return undefined; // Handler antwortet nicht
+                if (id === 'slow-silent') {
+                    await sleep(600);
+                    return undefined; // überzieht die Frist und antwortet nie
+                }
+                if (id === 'slow-defer-reply') {
+                    await sleep(600);
+                    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+                    return interaction.editReply({ content: 'fertig' });
+                }
+                if (id === 'slow-reply-edit') {
+                    await sleep(600);
+                    await interaction.reply({ content: 'erste', flags: MessageFlags.Ephemeral });
+                    return interaction.editReply({ content: 'zweite' });
+                }
+                if (id === 'closed-reply') {
+                    try {
+                        await interaction.reply('zu spät');
+                    } catch (error) {
+                        interaction.client.__closedError = error.code;
+                    }
+                    return undefined;
+                }
                 if (id === 'with-file') {
                     return interaction.reply({ content: 'Datei', files: [{ attachment: Buffer.from('hallo'), name: 'a.txt' }] });
                 }
@@ -154,6 +182,61 @@ describe('HTTP-Interactions-Endpoint', () => {
         assert.equal(h.api.callbacks.filter(c => c.id === payload.id).length, 0);
     });
 
+    test('Komponente nach unsichtbarem Auto-Defer: deferReply/editReply bearbeiten eine eigene Antwort, nie die Komponenten-Nachricht', async () => {
+        const payload = fx.buttonInteraction({ customId: 'slow-defer-reply', user: fx.userPayload(fx.snowflake()) });
+        const res = await h.postInteraction(payload);
+        assert.deepEqual(res.json, { type: 6 });
+        await h.idle();
+        const followUps = h.api.followUps.filter(f => f.token === payload.token);
+        assert.equal(followUps.length, 1, 'eigene Antwortnachricht angelegt');
+        assert.equal(followUps[0].body.flags, MessageFlags.Ephemeral, 'Sichtbarkeit wie vom Handler gewünscht');
+        assert.equal(followUps[0].wait, 'true');
+        const edits = h.api.webhookEdits.filter(e => e.token === payload.token);
+        assert.equal(edits.length, 1);
+        assert.equal(edits[0].messageId, followUps[0].messageId, 'editReply wurde auf die eigene Antwort umgeleitet');
+        assert.equal(edits[0].body.content, 'fertig');
+        assert.equal(edits.filter(e => e.messageId === '@original').length, 0, 'Komponenten-Nachricht unverändert');
+    });
+
+    test('reply() nach unsichtbarem Auto-Defer → Follow-up; späteres editReply() bearbeitet dieses Follow-up', async () => {
+        const payload = fx.buttonInteraction({ customId: 'slow-reply-edit', user: fx.userPayload(fx.snowflake()) });
+        const res = await h.postInteraction(payload);
+        assert.deepEqual(res.json, { type: 6 });
+        await h.idle();
+        const followUps = h.api.followUps.filter(f => f.token === payload.token);
+        assert.equal(followUps.length, 1);
+        assert.equal(followUps[0].body.content, 'erste');
+        const edits = h.api.webhookEdits.filter(e => e.token === payload.token);
+        assert.deepEqual(edits.map(e => [e.messageId, e.body.content]), [[followUps[0].messageId, 'zweite']]);
+    });
+
+    test('Handler überzieht die Frist und antwortet nie → "denkt nach …"-Platzhalter wird aufgelöst', async () => {
+        const command = fx.commandInteraction({ name: 'slow-silent', user: fx.userPayload(fx.snowflake()) });
+        const res = await h.postInteraction(command);
+        assert.deepEqual(res.json, { type: 5, data: { flags: 64 } });
+        await h.idle();
+        const edits = h.api.webhookEdits.filter(e => e.token === command.token);
+        assert.equal(edits.length, 1);
+        assert.equal(edits[0].messageId, '@original');
+        assert.match(edits[0].body.embeds[0].description, /nicht \(mehr\) verfügbar/);
+        assert.equal(edits[0].body.flags, undefined, 'kein Ephemeral-Flag beim Bearbeiten');
+
+        // Komponente (Typ 6) hat keinen sichtbaren Platzhalter → nichts zu bearbeiten.
+        const component = fx.buttonInteraction({ customId: 'slow-silent', user: fx.userPayload(fx.snowflake()) });
+        assert.deepEqual((await h.postInteraction(component)).json, { type: 6 });
+        await h.idle();
+        assert.equal(h.api.webhookEdits.filter(e => e.token === component.token).length, 0);
+    });
+
+    test('HTTP-Verbindung vor der Erstantwort geschlossen → reply() schlägt kontrolliert fehl', async () => {
+        const payload = fx.commandInteraction({ name: 'closed-reply', user: fx.userPayload(fx.snowflake()) });
+        const expiredBefore = h.runtime.m.expired.total();
+        await h.runtime.handleHttp(payload, async () => false);
+        assert.equal(h.client.__closedError, 'INTERACTION_HTTP_CLOSED');
+        assert.equal(h.runtime.m.expired.total(), expiredBefore + 1);
+        assert.equal(h.api.callbacks.filter(c => c.id === payload.id).length, 0);
+    });
+
     test('Gateway-Interaction: Erstantwort unverändert über den Callback-Endpunkt', async () => {
         const payload = fx.commandInteraction({ name: 'ping', user: fx.userPayload(fx.snowflake()) });
         await h.runtime.handleGateway(createInteraction(h.client, payload));
@@ -181,6 +264,84 @@ describe('Interaction-Factory', () => {
         ];
         for (const [payload, className] of cases) {
             assert.equal(createInteraction(h.client, payload).constructor.name, className);
+        }
+    });
+});
+
+describe('HTTP-Antwort bei Verbindungsabbruch', () => {
+    test('respond() kehrt auch nach Abbruch durch den Client zurück (kein hängender Handler)', async () => {
+        const signer = fx.createSigner();
+        let handlerStarted;
+        const started = new Promise(r => { handlerStarted = r; });
+        let clientGone;
+        const gone = new Promise(r => { clientGone = r; });
+        let settle;
+        const settled = new Promise(r => { settle = r; });
+        const runtime = {
+            async handleHttp(payload, respond) {
+                handlerStarted();
+                await gone;
+                await sleep(50);
+                const t0 = Date.now();
+                const delivered = await respond(200, { type: 4, data: { content: 'zu spät' } });
+                const second = await respond(200, { type: 4, data: { content: 'doppelt' } });
+                settle({ delivered, second, ms: Date.now() - t0 });
+            },
+        };
+        const app = express();
+        app.use(buildInteractionsRouter({ runtime, publicKey: signer.publicKeyHex }));
+        const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+        try {
+            const body = JSON.stringify(fx.commandInteraction({ name: 'x', user: fx.userPayload(fx.snowflake()) }));
+            const signed = signer.sign(body);
+            const req = http.request({
+                host: '127.0.0.1',
+                port: server.address().port,
+                path: '/interactions',
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(body),
+                    'X-Signature-Ed25519': signed.signature,
+                    'X-Signature-Timestamp': signed.timestamp,
+                },
+            });
+            req.on('error', () => {});
+            req.end(body);
+            await started;
+            req.destroy();
+            clientGone();
+            const result = await Promise.race([settled, sleep(3000).then(() => 'hängt')]);
+            assert.notEqual(result, 'hängt', 'respond() muss zurückkehren');
+            assert.equal(result.delivered, false, 'Antwort konnte nicht zugestellt werden');
+            assert.equal(result.second, false, 'zweite Antwort wird ignoriert');
+            assert.ok(result.ms < 1000, `kehrt sofort zurück (${result.ms} ms)`);
+        } finally {
+            server.closeAllConnections?.();
+            await new Promise(resolve => server.close(resolve));
+        }
+    });
+});
+
+describe('Deduplizierung', () => {
+    test('hängendes Redis blockiert die Erstantwort nicht (Timeout → lokaler Cache)', async () => {
+        const deduper = createDeduper({ ttlMs: 60_000, redis: { set: () => new Promise(() => {}) }, redisTimeoutMs: 100 });
+        try {
+            const t0 = Date.now();
+            assert.equal(await deduper.claim('1111111111111111111'), true);
+            assert.ok(Date.now() - t0 < 1000, 'Timeout greift');
+            assert.equal(await deduper.claim('1111111111111111111'), false, 'lokal weiterhin dedupliziert');
+        } finally {
+            deduper.stop();
+        }
+    });
+
+    test('Redis kennt die ID bereits (anderer Prozess) → Duplikat', async () => {
+        const deduper = createDeduper({ redis: { set: async () => null } });
+        try {
+            assert.equal(await deduper.claim('2222222222222222222'), false);
+        } finally {
+            deduper.stop();
         }
     });
 });

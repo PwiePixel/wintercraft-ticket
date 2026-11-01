@@ -10,7 +10,8 @@ const { createHarness } = require('./helpers/harness');
 const fx = require('./helpers/fixtures');
 const store = require('../utils/store');
 const { generateTranscript } = require('../utils/transcript');
-const { sweepAutoArchive, JOB_ARCHIVE } = require('../utils/ticket');
+const { sweepAutoArchive, JOB_ARCHIVE, runRenameJob, onArchiveFailed, MAX_AUTO_ARCHIVE_FAILURES } = require('../utils/ticket');
+const { ticketLocks } = require('../tickets/locks');
 const services = require('../core/services');
 
 describe('Ticket-Lebenszyklus unter Mehrfachklicks', () => {
@@ -113,6 +114,64 @@ describe('Ticket-Lebenszyklus unter Mehrfachklicks', () => {
         await h.waitFor(() => h.guild.channels.cache.get(channelId)?.name?.startsWith('🔴'), { timeoutMs: 8000 });
         const renames = h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${channelId}` && r.body?.name);
         assert.ok(renames.length <= 3, `höchstens 3 Umbenennungen statt 4 (waren ${renames.length})`);
+    });
+
+    test('Umbenennung: von Discord normalisierter Name gilt als aktuell → kein erneuter Rename', async () => {
+        const { channelId } = await openTicket();
+        store.updateTicket(channelId, { priority: 'high' });
+        const renames = () => h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${channelId}` && r.body?.name).length;
+        assert.deepEqual(await runRenameJob({ channelId, guildId: fx.IDS.guild }), { renamed: true });
+        assert.ok(h.guild.channels.cache.get(channelId).name.startsWith('🟠-'), 'Discord hat das Leerzeichen durch "-" ersetzt');
+        assert.deepEqual(await runRenameJob({ channelId, guildId: fx.IDS.guild }), { unchanged: true });
+        assert.equal(renames(), 1, 'Umbenennungslimit wird nicht verschwendet');
+
+        store.updateTicket(channelId, { priority: null });
+        await h.waitFor(async () => {
+            try {
+                return (await runRenameJob({ channelId, guildId: fx.IDS.guild })).renamed;
+            } catch (error) {
+                if (error?.defer) return false; // Limit-Fenster abwarten
+                throw error;
+            }
+        }, { timeoutMs: 8000, intervalMs: 100 });
+        assert.ok(!/^🟠/.test(h.guild.channels.cache.get(channelId).name), 'Präfix entfernt');
+        assert.deepEqual(await runRenameJob({ channelId, guildId: fx.IDS.guild }), { unchanged: true });
+    });
+
+    test('Archivierung scheitert endgültig → Auto-Archivierung verschoben, nach 3 Fehlschlägen ausgesetzt', async () => {
+        const { channelId } = await openTicket();
+        for (let i = 1; i <= MAX_AUTO_ARCHIVE_FAILURES; i++) {
+            store.updateTicket(channelId, { status: 'archiving', archive: { previousStatus: 'closed' }, autoArchiveAt: Date.now() - 1 });
+            await onArchiveFailed({ channelId }, new Error('Discord nicht erreichbar'));
+            const ticket = store.getTicket(channelId);
+            assert.equal(ticket.status, 'closed');
+            assert.equal(ticket.archiveFailures, i);
+            if (i < MAX_AUTO_ARCHIVE_FAILURES) {
+                assert.ok(ticket.autoArchiveAt > Date.now() + 50 * 60 * 1000, 'nächster automatischer Versuch frühestens in ca. 1 Stunde');
+            } else {
+                assert.equal(ticket.autoArchiveAt, null, 'automatische Archivierung ausgesetzt');
+            }
+        }
+        await sweepAutoArchive(h.client);
+        await h.idle();
+        assert.equal(store.getTicket(channelId).status, 'closed', 'Sweep fasst das Ticket nicht mehr an');
+        assert.equal(services.get('queue').list({ type: JOB_ARCHIVE }).filter(j => j.payload.channelId === channelId).length, 0);
+    });
+
+    test('Sweep: während des Laufs wieder geöffnetes Ticket wird nicht archiviert', async () => {
+        const { channelId } = await openTicket();
+        store.updateTicket(channelId, { status: 'closed', closedAt: Date.now() - 1000, autoArchiveAt: Date.now() - 1 });
+        // Die Wiedereröffnung hält die Ticket-Sperre, während der Sweep das Ticket bereits als fällig gesammelt hat.
+        const reopening = ticketLocks.run(channelId, async () => {
+            await new Promise(r => setTimeout(r, 100));
+            store.updateTicket(channelId, { status: 'open', closedAt: null, closedBy: null, autoArchiveAt: null });
+        });
+        const sweeping = sweepAutoArchive(h.client);
+        const [, due] = await Promise.all([reopening, sweeping]);
+        assert.ok(due >= 1, 'Ticket war beim Start des Sweeps fällig');
+        await h.idle();
+        assert.equal(store.getTicket(channelId).status, 'open');
+        assert.equal(services.get('queue').list({ type: JOB_ARCHIVE }).filter(j => j.payload.channelId === channelId).length, 0, 'kein Archiv-Job');
     });
 
     test('Team-Thread: zwei gleichzeitige Klicks → genau ein privater Thread', async () => {

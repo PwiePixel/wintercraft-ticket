@@ -302,6 +302,24 @@ describe('Szenario F: Neustart während der Ticket-Erstellung', () => {
         assert.equal(store.getTicketCreation(creation.id).status, 'created');
     });
 
+    test('F5: Kanal wurde während der Einrichtung gelöscht → kein Ersatzkanal, Erstellung abgeschlossen', async () => {
+        await h.queue.start();
+        const user = newUser();
+        const creation = pendingCreation({ panelId: 'restartpanel5', user, status: 'creating', ticketNumber: 905 });
+        // Kanal-ID ist gespeichert, der Kanal existiert aber weder im Cache noch bei Discord (10003).
+        store.updateTicketCreation(creation.id, { channelId: snowflake(), webhook: { applicationId: IDS.bot, token: 'abc', expiresAt: Date.now() + 60_000 } });
+        const createsBefore = h.api.requestsFor(...CHANNEL_CREATE).length;
+
+        const { recoverTicketCreations } = require('../tickets/creation');
+        await recoverTicketCreations();
+        await h.idle();
+        assert.equal(h.api.requestsFor(...CHANNEL_CREATE).length, createsBefore, 'kein Ersatzkanal');
+        const done = store.getTicketCreation(creation.id);
+        assert.equal(done.status, 'created');
+        assert.equal(done.channelGone, true);
+        assert.equal(done.webhook, null, 'Interaction-Token gelöscht');
+    });
+
     test('F4: Job steht nach Absturz auf "running" → neue Queue nimmt ihn wieder auf', async () => {
         const user = newUser();
         const creation = pendingCreation({ panelId: 'restartpanel4', user, ticketNumber: 904 });
@@ -321,5 +339,99 @@ describe('Szenario F: Neustart während der Ticket-Erstellung', () => {
         await fresh.stop();
         services.set('queue', h.queue);
         await h.queue.start();
+    });
+});
+
+describe('Kategorie-Limit (50 Kanäle) bei paralleler Erstellung', () => {
+    let h;
+    before(async () => { h = await createHarness({ ticketConcurrency: 4, latencyMs: 15 }); });
+    after(async () => { await h.stop(); });
+
+    function addCategory(name) {
+        const raw = { id: snowflake(), type: 4, guild_id: IDS.guild, name, position: 0, permission_overwrites: [] };
+        h.api.channels.set(raw.id, raw);
+        h.client.channels._add(raw, h.guild);
+        return raw.id;
+    }
+
+    function addChildren(parentId, count, { inCache = true } = {}) {
+        for (let i = 0; i < count; i++) {
+            const raw = { id: snowflake(), type: 0, guild_id: IDS.guild, name: `bestand-${i}`, parent_id: parentId, position: 100 + i, permission_overwrites: [] };
+            h.api.channels.set(raw.id, raw);
+            if (inCache) h.client.channels._add(raw, h.guild);
+        }
+    }
+
+    const rejectedCreates = () => h.api.requests.filter(r => r.method === 'POST' && r.route === '/guilds/:id/channels' && r.status === 400);
+
+    test('48 belegte Plätze + 4 gleichzeitige Tickets → keine Ablehnung, Überlauf-Kategorie übernimmt', async () => {
+        const categoryId = addCategory('Tickets-Race');
+        store.updateSettings(IDS.guild, { ticketCategoryId: categoryId, ticketOverflowCategoryIds: [] });
+        addChildren(categoryId, 48);
+        const rejectedBefore = rejectedCreates().length;
+        const panelId = h.createPanel();
+        const payloads = Array.from({ length: 4 }, () => buttonInteraction({ customId: `applicationstart_${panelId}`, user: newUser() }));
+        await Promise.all(payloads.map(p => h.postInteraction(p)));
+        await h.idle({ timeoutMs: 15_000 });
+
+        const tickets = store.getAllTicketsFlat().filter(t => t.panelId === panelId);
+        assert.equal(tickets.length, 4);
+        const parents = tickets.map(t => h.guild.channels.cache.get(t.channelId).parentId);
+        const overflowIds = store.getSettings(IDS.guild).ticketOverflowCategoryIds;
+        assert.equal(overflowIds.length, 1, 'genau eine Überlauf-Kategorie');
+        assert.equal(parents.filter(p => p === categoryId).length, 2, 'Hauptkategorie bis 50 aufgefüllt');
+        assert.equal(parents.filter(p => p === overflowIds[0]).length, 2);
+        assert.equal(rejectedCreates().length - rejectedBefore, 0, 'keine Ablehnung durch das Kategorie-Limit');
+        for (const p of payloads) assert.match(lastEditText(h.api, p), /Dein Ticket wurde erstellt/);
+    });
+
+    test('Cache kennt nicht alle Kanäle → Discord meldet "voll" → nächste Kategorie, Ticket entsteht trotzdem', async () => {
+        const categoryId = addCategory('Tickets-Cache');
+        store.updateSettings(IDS.guild, { ticketCategoryId: categoryId, ticketOverflowCategoryIds: [] });
+        addChildren(categoryId, 47);
+        addChildren(categoryId, 3, { inCache: false }); // bei Discord 50 = voll, im Cache nur 47
+        const rejectedBefore = rejectedCreates().length;
+        const panelId = h.createPanel();
+        const payload = buttonInteraction({ customId: `applicationstart_${panelId}`, user: newUser() });
+        await h.postInteraction(payload);
+        await h.idle({ timeoutMs: 15_000 });
+
+        const ticket = store.getAllTicketsFlat().find(t => t.panelId === panelId);
+        assert.ok(ticket, 'Ticket wurde erstellt');
+        assert.notEqual(h.guild.channels.cache.get(ticket.channelId).parentId, categoryId);
+        assert.ok(rejectedCreates().length - rejectedBefore >= 1, 'Discord hat die volle Kategorie gemeldet');
+        assert.equal(store.getTicketCreation(ticket.creationId).status, 'created');
+        assert.match(lastEditText(h.api, payload), /Dein Ticket wurde erstellt/);
+    });
+});
+
+describe('Antwortziel nach unsichtbarem Auto-Defer', () => {
+    let h;
+    before(async () => {
+        const { route } = require('../events/interactionCreate');
+        h = await createHarness({
+            autoDeferMs: 20,
+            // Langsamer Start: Die Runtime bestätigt den Button vorher unsichtbar (Typ 6).
+            router: async (interaction, client) => {
+                await new Promise(r => setTimeout(r, 120));
+                return route(interaction, client);
+            },
+        });
+    });
+    after(async () => { await h.stop(); });
+
+    test('Ticket-Button: Link landet in der eigenen Antwort, die Panel-Nachricht bleibt unverändert', async () => {
+        const panelId = h.createPanel();
+        const payload = buttonInteraction({ customId: `applicationstart_${panelId}`, user: newUser() });
+        const res = await h.postInteraction(payload);
+        assert.deepEqual(res.json, { type: 6 });
+        await h.idle();
+
+        const followUp = h.api.followUps.find(f => f.token === payload.token);
+        assert.ok(followUp, 'eigene Antwortnachricht angelegt');
+        const edits = editsFor(h.api, payload);
+        assert.ok(edits.length >= 1);
+        assert.ok(edits.every(e => e.messageId === followUp.messageId), 'keine Bearbeitung von @original (Panel-Nachricht)');
+        assert.match(lastEditText(h.api, payload), /Dein Ticket wurde erstellt/);
     });
 });

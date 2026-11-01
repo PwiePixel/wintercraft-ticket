@@ -250,6 +250,63 @@ describe('LocalQueue: Wiederaufnahme nach Neustart', () => {
         await q2.stop();
     });
 
+    test('Weiches Zeitlimit: später Erfolg zählt, kein onFailed parallel zum noch laufenden Handler', async () => {
+        const registry = new Registry();
+        const q = new LocalQueue({ jobStore: memoryJobStore(), registry });
+        const failures = [];
+        let abortedSeen = null;
+        q.register('late', async (payload, ctx) => {
+            await new Promise(r => setTimeout(r, 150));
+            abortedSeen = ctx.signal.aborted;
+            return 'spät, aber erfolgreich';
+        }, { timeoutMs: 40, maxAttempts: 1, onFailed: (p, error) => failures.push(error) });
+        q.start();
+        const { id, done } = await q.enqueue('late', {});
+        await new Promise(r => setTimeout(r, 90));
+        assert.equal(q.getJob(id).status, 'running', 'nach der Zeitüberschreitung ist noch nichts entschieden');
+        assert.equal(await done, 'spät, aber erfolgreich');
+        assert.equal(abortedSeen, true, 'Abbruch wurde über ctx.signal angefordert');
+        assert.equal(q.getJob(id).status, 'completed');
+        assert.equal(failures.length, 0, 'kein onFailed');
+        assert.equal(registry.get('queue_job_timeouts_total').total(), 1);
+        await q.stop();
+    });
+
+    test('Weiches Zeitlimit: Fehler nach Zeitüberschreitung → onFailed erst nach dem Ende des Handlers', async () => {
+        const q = new LocalQueue({ jobStore: memoryJobStore(), registry: new Registry() });
+        let handlerEndedAt = 0;
+        let failedAt = 0;
+        q.register('late-fail', async () => {
+            await new Promise(r => setTimeout(r, 120));
+            handlerEndedAt = Date.now();
+            throw new PermanentJobError('kaputt');
+        }, { timeoutMs: 30, maxAttempts: 1, onFailed: () => { failedAt = Date.now(); } });
+        q.start();
+        const { done } = await q.enqueue('late-fail', {});
+        await assert.rejects(done, /kaputt/);
+        for (let i = 0; i < 100 && !failedAt; i++) await new Promise(r => setTimeout(r, 5));
+        assert.ok(failedAt > 0, 'onFailed wurde aufgerufen');
+        assert.ok(failedAt >= handlerEndedAt, 'onFailed lief nicht parallel zum Handler');
+        await q.stop();
+    });
+
+    test('Weiches Zeitlimit: Handler bricht auf das Signal hin ab → als Zeitüberschreitung wiederholt', async () => {
+        const q = new LocalQueue({ jobStore: memoryJobStore(), registry: new Registry() });
+        let calls = 0;
+        q.register('cooperative', async (payload, ctx) => {
+            calls++;
+            if (calls === 1) {
+                await new Promise((resolve, reject) => ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true }));
+            }
+            return calls;
+        }, { timeoutMs: 30, maxAttempts: 2, backoff: { baseMs: 1, maxMs: 2 } });
+        q.start();
+        const { id, done } = await q.enqueue('cooperative', {});
+        assert.equal(await done, 2);
+        assert.equal(q.getJob(id).attempts, 2);
+        await q.stop();
+    });
+
     test('Timeout blockiert die Gruppe, bis der hängende Versuch beendet ist', async () => {
         const q = new LocalQueue({ jobStore: memoryJobStore(), registry: new Registry() });
         let active = 0;
