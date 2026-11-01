@@ -18,11 +18,13 @@ const util = require('node:util');
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40, silent: 100 };
 
-const SENSITIVE_KEY = /^(token|access_token|refresh_token|client_secret|clientsecret|secret|session_secret|password|passwd|authorization|cookie|set-cookie|signature|x-signature-ed25519|x-signature-timestamp|api[-_]?key|x-api-key|webhook_?token|interaction_?token|credentials?)$/i;
+// Teilstring-Treffer, Groß-/Kleinschreibung egal: erfasst auch camelCase-Varianten wie
+// accessToken, clientSecret, botToken, apiKey, metricsToken, x-signature-ed25519.
+const SENSITIVE_KEY = /(token|secret|passw(?:or)?d|authorization|cookie|signature|api[-_]?key|credential|private[-_]?key)/i;
 
 const REDACTIONS = [
-    // Discord-Bot-Token (drei Base64-Segmente)
-    [/\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,45}\b/g, '[REDACTED_BOT_TOKEN]'],
+    // Discord-Bot-Token (drei Base64-Segmente; das erste kodiert die 17–20-stellige Bot-ID → 23–27 Zeichen)
+    [/\b[MNO][A-Za-z\d_-]{22,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,45}\b/g, '[REDACTED_BOT_TOKEN]'],
     // Interaction-Tokens ("interaction:" Base64-kodiert)
     [/aW50ZXJhY3Rpb246[A-Za-z0-9_-]{10,}/g, '[REDACTED_INTERACTION_TOKEN]'],
     // Webhook-/Interaction-Token in REST-Pfaden
