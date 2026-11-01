@@ -32,7 +32,7 @@ const { buildTicketWelcomeContainer, buildTicketAnswersEmbed } = require('../uti
 const { postAccountCard } = require('../utils/accountLookupCard');
 const { buildTicketOpenEmbed } = require('../utils/userLookupEmbed');
 const { OPENER_PERMS, STAFF_PERMS } = require('./permissions');
-const { KeyedMutex } = require('../core/async');
+const { KeyedMutex, withTimeout } = require('../core/async');
 const { RetryableJobError, PermanentJobError, isRateLimitError, classifyError } = require('../core/errors');
 const { moduleLogger } = require('../core/logger');
 const { registry } = require('../core/metrics');
@@ -41,7 +41,15 @@ const log = moduleLogger('tickets');
 
 const JOB_CREATE = 'ticket.create';
 const CATEGORY_CHANNEL_LIMIT = 50;
-const overflowMutex = new KeyedMutex();
+/** Obergrenze fürs Einreihen – die Interaction ist bereits bestätigt, der Nutzer wartet. */
+const ENQUEUE_TIMEOUT_MS = 5000;
+/** So lange wird eine Kategorie übersprungen, nachdem Discord sie als voll gemeldet hat. */
+const CATEGORY_FULL_COOLDOWN_MS = 60_000;
+const categoryMutex = new KeyedMutex();
+/** Laufende Kanal-Erstellungen je Kategorie (noch nicht im Cache sichtbar). */
+const categoryReservations = new Map();
+/** Kategorien, die Discord als voll gemeldet hat → Zeitpunkt, bis zu dem sie übersprungen werden. */
+const categoryFullUntil = new Map();
 
 const m = {
     requested: registry.counter('tickets_creation_requests_total', 'Angeforderte Ticket-Erstellungen (nach bestandener Duplikatprüfung)'),
@@ -86,33 +94,66 @@ function childCount(guild, categoryId) {
     return guild.channels.cache.filter(c => c.parentId === categoryId).size;
 }
 
-/**
- * Ermittelt die Ziel-Kategorie. Ist die konfigurierte Kategorie voll (Discord-Limit:
- * 50 Kanäle), wird eine bestehende oder neue Überlauf-Kategorie mit denselben
- * Berechtigungen verwendet, statt dass die Ticket-Erstellung fehlschlägt.
- */
-async function resolveParentCategory(guild) {
-    const settings = store.getSettings(guild.id);
-    if (!settings.ticketCategoryId) return undefined;
-    const main = guild.channels.cache.get(settings.ticketCategoryId)
-        || await guild.channels.fetch(settings.ticketCategoryId).catch(() => null);
-    if (!main || main.type !== ChannelType.GuildCategory) return undefined;
-    if (childCount(guild, main.id) < CATEGORY_CHANNEL_LIMIT) return main.id;
+/** Belegung = vorhandene Kanäle + bereits zugesagte, noch laufende Erstellungen. */
+function occupancy(guild, categoryId) {
+    return childCount(guild, categoryId) + (categoryReservations.get(categoryId) || 0);
+}
 
-    const findFree = () => {
-        const ids = store.getSettings(guild.id).ticketOverflowCategoryIds || [];
-        return ids.find(id => {
-            const cat = guild.channels.cache.get(id);
-            return cat?.type === ChannelType.GuildCategory && childCount(guild, id) < CATEGORY_CHANNEL_LIMIT;
-        });
+function categoryUsable(guild, categoryId, exclude) {
+    if (exclude.has(categoryId)) return false;
+    if ((categoryFullUntil.get(categoryId) || 0) > Date.now()) return false;
+    return occupancy(guild, categoryId) < CATEGORY_CHANNEL_LIMIT;
+}
+
+function reserve(categoryId) {
+    if (!categoryId) return () => {};
+    categoryReservations.set(categoryId, (categoryReservations.get(categoryId) || 0) + 1);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const left = (categoryReservations.get(categoryId) || 1) - 1;
+        if (left > 0) categoryReservations.set(categoryId, left);
+        else categoryReservations.delete(categoryId);
     };
-    const free = findFree();
-    if (free) return free;
+}
 
-    return overflowMutex.run(guild.id, async () => {
-        const again = findFree();
-        if (again) return again;
-        const existing = (store.getSettings(guild.id).ticketOverflowCategoryIds || []).filter(id => guild.channels.cache.has(id));
+/**
+ * Discord meldet eine volle Kategorie als 400 / 50035 "Invalid Form Body" mit
+ * einem Feldfehler an "parent_id" (dokumentiertes Fehlerformat).
+ */
+function isCategoryFullError(error) {
+    return error?.code === 50035 && Boolean(error?.rawError?.errors?.parent_id);
+}
+
+function markCategoryFull(categoryId) {
+    if (categoryId) categoryFullUntil.set(categoryId, Date.now() + CATEGORY_FULL_COOLDOWN_MS);
+}
+
+/**
+ * Reserviert einen Platz in der Ziel-Kategorie. Ist die konfigurierte Kategorie
+ * voll (Discord-Limit: 50 Kanäle), wird eine bestehende oder neue Überlauf-Kategorie
+ * mit denselben Berechtigungen verwendet, statt dass die Ticket-Erstellung fehlschlägt.
+ *
+ * Auswahl und Reservierung laufen pro Server unter einem Mutex: Parallele Jobs
+ * zählen die Zusagen der anderen mit und können die 50 nicht gemeinsam überschreiten.
+ *
+ * @returns {Promise<{ parentId: string|undefined, release: () => void }>}
+ */
+async function reserveParentCategory(guild, { exclude = new Set() } = {}) {
+    return categoryMutex.run(guild.id, async () => {
+        const settings = store.getSettings(guild.id);
+        if (!settings.ticketCategoryId) return { parentId: undefined, release: () => {} };
+        const main = guild.channels.cache.get(settings.ticketCategoryId)
+            || await guild.channels.fetch(settings.ticketCategoryId).catch(() => null);
+        if (!main || main.type !== ChannelType.GuildCategory) return { parentId: undefined, release: () => {} };
+        if (categoryUsable(guild, main.id, exclude)) return { parentId: main.id, release: reserve(main.id) };
+
+        const overflowIds = store.getSettings(guild.id).ticketOverflowCategoryIds || [];
+        const free = overflowIds.find(id => guild.channels.cache.get(id)?.type === ChannelType.GuildCategory && categoryUsable(guild, id, exclude));
+        if (free) return { parentId: free, release: reserve(free) };
+
+        const existing = overflowIds.filter(id => guild.channels.cache.has(id));
         try {
             const overflow = await guild.channels.create({
                 name: `${main.name} (${existing.length + 2})`.slice(0, 100),
@@ -125,12 +166,19 @@ async function resolveParentCategory(guild) {
             store.updateSettings(guild.id, { ticketOverflowCategoryIds: [...existing, overflow.id] });
             m.overflow.inc();
             log.warn('Ticket-Kategorie ist voll – Überlauf-Kategorie angelegt', { guildId: guild.id, categoryId: overflow.id });
-            return overflow.id;
+            return { parentId: overflow.id, release: reserve(overflow.id) };
         } catch (error) {
             log.error('Überlauf-Kategorie konnte nicht angelegt werden – Ticket wird ohne Kategorie erstellt', { guildId: guild.id, err: error });
-            return undefined;
+            return { parentId: undefined, release: () => {} };
         }
     });
+}
+
+/** Ermittelt nur die Ziel-Kategorie (ohne Reservierung), z. B. für Anzeigen. */
+async function resolveParentCategory(guild) {
+    const slot = await reserveParentCategory(guild);
+    slot.release();
+    return slot.parentId;
 }
 
 async function notifyUser(creation, payload) {
@@ -139,7 +187,8 @@ async function notifyUser(creation, payload) {
     if (Date.now() > (hook.expiresAt || 0) - 5000) return false;
     try {
         const client = services.get('client');
-        await new InteractionWebhook(client, hook.applicationId, hook.token).editMessage('@original', payload);
+        // messageId: "@original" oder – wenn eine Komponente unsichtbar bestätigt wurde – die eigene Antwortnachricht.
+        await new InteractionWebhook(client, hook.applicationId, hook.token).editMessage(hook.messageId || '@original', payload);
         return true;
     } catch (error) {
         log.debug('Nutzer konnte nicht über die Interaction benachrichtigt werden', { creationId: creation.id, err: error });
@@ -214,6 +263,7 @@ async function requestTicketCreation(interaction, { panelId, category, answers =
         webhook: {
             applicationId: interaction.applicationId,
             token: interaction.token,
+            messageId: services.get('interactions', { optional: true })?.originalMessageTarget?.(interaction) || '@original',
             expiresAt: (interaction.createdTimestamp || Date.now()) + 15 * 60 * 1000,
         },
     });
@@ -235,10 +285,12 @@ async function requestTicketCreation(interaction, { panelId, category, answers =
     }
 
     try {
-        await services.get('queue').enqueue(JOB_CREATE, { creationId: creation.id }, {
+        // Begrenzte Wartezeit: Hängt die Queue (z. B. Redis), bekommt der Nutzer eine Antwort.
+        // Läuft ein verspätet eingereihter Job trotzdem an, findet er den Datensatz nicht mehr und endet ohne Kanal.
+        await withTimeout(services.get('queue').enqueue(JOB_CREATE, { creationId: creation.id }, {
             key: `ticket-create:${creation.id}`,
             groupKey: `ticket-user:${guild.id}:${user.id}`,
-        });
+        }), ENQUEUE_TIMEOUT_MS, 'Queue antwortet nicht rechtzeitig');
     } catch (error) {
         rollback();
         m.failed.inc({ reason: 'queue_unavailable' });
@@ -324,34 +376,65 @@ async function runCreateJob({ creationId }, ctx) {
             }
         }
 
-        if (!channel) {
-            const parent = await resolveParentCategory(guild);
-            const user = client.users.cache.get(creation.userId) || { id: creation.userId, username: creation.username || 'ticket', tag: creation.userTag };
-            try {
-                channel = await guild.channels.create({
-                    name: buildTicketChannelName(creation.categoryLabel, user),
-                    type: ChannelType.GuildText,
-                    parent,
-                    topic: buildTopic({
-                        userTag: creation.userTag, userId: creation.userId, label: creation.categoryLabel,
-                        ticketNumber: creation.ticketNumber, userTicketCount: creation.userTicketCount,
-                    }),
-                    permissionOverwrites: [
-                        { id: guild.id, deny: [PermissionFlagsBits.ViewChannel], type: OverwriteType.Role },
-                        { id: creation.userId, allow: OPENER_PERMS, type: OverwriteType.Member },
-                        ...creation.roleIds.map(roleId => ({ id: roleId, allow: STAFF_PERMS, type: OverwriteType.Role })),
-                    ],
-                    reason: `Support-Ticket von ${creation.userTag}`,
-                });
-            } catch (error) {
-                if (isRateLimitError(error)) {
-                    const waitSeconds = Math.ceil((Number(error.retryAfter || error.timeToReset) || 5000) / 1000);
-                    if (!creation.rateLimitNotified) {
-                        store.updateTicketCreation(creationId, { rateLimitNotified: true });
-                        await notifyUser(creation, E.warn(`⏳ Gerade werden sehr viele Tickets erstellt. Dein Ticket wird in ca. ${waitSeconds} Sekunden angelegt – du musst nichts weiter tun.`));
-                    }
-                }
+        if (!channel && creation.channelId) {
+            // Der Kanal wurde bereits angelegt – fehlt er jetzt, wurde er gelöscht (z. B. vom Team).
+            // Dann KEIN neuer Kanal: das Ticket ist beendet.
+            channel = await guild.channels.fetch(creation.channelId).catch((error) => {
+                if (error?.code === 10003) return null; // Unknown Channel
                 throw error;
+            });
+            if (!channel) {
+                log.warn('Ticket-Kanal wurde während der Einrichtung gelöscht – es wird kein neuer Kanal angelegt', { creationId, channelId: creation.channelId });
+                store.updateTicketCreation(creationId, {
+                    status: 'created',
+                    completedAt: creation.completedAt || Date.now(),
+                    channelGone: true,
+                    webhook: null,
+                });
+                return { status: 'channel_gone', channelId: creation.channelId };
+            }
+        }
+
+        if (!channel) {
+            const user = client.users.cache.get(creation.userId) || { id: creation.userId, username: creation.username || 'ticket', tag: creation.userTag };
+            const triedCategories = new Set();
+            for (let round = 0; !channel; round++) {
+                const slot = await reserveParentCategory(guild, { exclude: triedCategories });
+                try {
+                    channel = await guild.channels.create({
+                        name: buildTicketChannelName(creation.categoryLabel, user),
+                        type: ChannelType.GuildText,
+                        parent: slot.parentId,
+                        topic: buildTopic({
+                            userTag: creation.userTag, userId: creation.userId, label: creation.categoryLabel,
+                            ticketNumber: creation.ticketNumber, userTicketCount: creation.userTicketCount,
+                        }),
+                        permissionOverwrites: [
+                            { id: guild.id, deny: [PermissionFlagsBits.ViewChannel], type: OverwriteType.Role },
+                            { id: creation.userId, allow: OPENER_PERMS, type: OverwriteType.Member },
+                            ...creation.roleIds.map(roleId => ({ id: roleId, allow: STAFF_PERMS, type: OverwriteType.Role })),
+                        ],
+                        reason: `Support-Ticket von ${creation.userTag}`,
+                    });
+                } catch (error) {
+                    if (isCategoryFullError(error) && slot.parentId && round < 3) {
+                        // Kategorie laut Discord voll (z. B. Kanäle, die der Cache noch nicht kennt): andere Kategorie wählen.
+                        markCategoryFull(slot.parentId);
+                        triedCategories.add(slot.parentId);
+                        log.warn('Kategorie laut Discord voll – nächste Kategorie wird verwendet', { creationId, categoryId: slot.parentId });
+                        continue;
+                    }
+                    if (isRateLimitError(error)) {
+                        const waitSeconds = Math.ceil((Number(error.retryAfter || error.timeToReset) || 5000) / 1000);
+                        if (!creation.rateLimitNotified) {
+                            store.updateTicketCreation(creationId, { rateLimitNotified: true });
+                            await notifyUser(creation, E.warn(`⏳ Gerade werden sehr viele Tickets erstellt. Dein Ticket wird in ca. ${waitSeconds} Sekunden angelegt – du musst nichts weiter tun.`));
+                        }
+                    }
+                    throw error;
+                } finally {
+                    slot.release();
+                }
             }
         }
 
@@ -454,6 +537,7 @@ function registerCreationJobs(queue, { concurrency = 4, timeoutMs = 90_000 } = {
 module.exports = {
     JOB_CREATE,
     CATEGORY_CHANNEL_LIMIT,
+    ENQUEUE_TIMEOUT_MS,
     requestTicketCreation,
     runCreateJob,
     onCreateFailed,
@@ -464,4 +548,6 @@ module.exports = {
     topicMarker,
     findChannelByMarker,
     resolveParentCategory,
+    reserveParentCategory,
+    isCategoryFullError,
 };
