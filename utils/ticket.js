@@ -61,11 +61,19 @@ function archiveWaitMs() {
     return config?.tickets?.archiveWaitMs || 5 * 60 * 1000;
 }
 
+/** Ist ein geschlossenes Ticket zur automatischen Archivierung fällig? */
+function isAutoArchiveDue(ticket, now = Date.now()) {
+    return ticket?.status === 'closed' && Boolean(ticket.autoArchiveAt) && ticket.autoArchiveAt <= now;
+}
+
 /**
  * Archiviert ein Ticket (Transkript + Löschen). Rückgabe wie bisher { ok, message? }.
- * @param {{ wait?: boolean }} [options] wait=false: nur einreihen (Auto-Sweep)
+ * @param {{ wait?: boolean, onlyIfDue?: boolean }} [options]
+ *   wait=false: nur einreihen (Auto-Sweep)
+ *   onlyIfDue=true: nur archivieren, wenn das Ticket (unter der Sperre geprüft) noch fällig ist –
+ *                   z. B. wurde es zwischenzeitlich wieder geöffnet
  */
-async function archiveTicket(channel, closer, { wait = true } = {}) {
+async function archiveTicket(channel, closer, { wait = true, onlyIfDue = false } = {}) {
     if (!channel || !getTicket(channel.id)) {
         return { ok: false, message: 'Dieser Kanal ist kein aktives Ticket.' };
     }
@@ -74,6 +82,7 @@ async function archiveTicket(channel, closer, { wait = true } = {}) {
         const ticket = getTicket(channel.id);
         if (!ticket) return { ok: false, message: 'Dieser Kanal ist kein aktives Ticket.' };
         if (busyMessage(ticket)) return { ok: false, message: 'Dieses Ticket wird bereits archiviert.', alreadyArchiving: true };
+        if (onlyIfDue && !isAutoArchiveDue(ticket)) return { ok: false, notDue: true, message: 'Ticket ist nicht (mehr) zur Archivierung fällig.' };
 
         updateTicket(channel.id, {
             status: 'archiving',
@@ -294,7 +303,11 @@ async function runRenameJob({ channelId, guildId }) {
     const base = stripPriorityPrefix(channel.name);
     const priority = ticket.priority && PRIORITIES[ticket.priority];
     const desired = (priority ? `${priority.emoji} ${base}` : base).slice(0, 100);
-    if (channel.name === desired) return { unchanged: true };
+    // Discord normalisiert Textkanal-Namen (z. B. Leerzeichen → "-"), ein Stringvergleich mit
+    // "desired" schlüge daher immer fehl und verbrauchte das Umbenennungslimit. Maßgeblich ist
+    // allein das Prioritäts-Präfix.
+    const currentLevel = getPriorityFromName(channel.name)?.level || null;
+    if (currentLevel === (priority ? ticket.priority : null)) return { unchanged: true };
 
     const wait = renameGuard.waitMs(channelId);
     if (wait > 0) throw new DeferJobError('Discord-Umbenennungslimit', wait);
@@ -324,7 +337,7 @@ async function softCloseTicket(channel, closer) {
         const autoArchiveAt = closedAt + hours * 60 * 60 * 1000;
 
         // Zustand zuerst (atomar) setzen, dann Discord-Aufrufe.
-        updateTicket(channel.id, { status: 'closed', closedAt, closedBy: closer.id, autoArchiveAt });
+        updateTicket(channel.id, { status: 'closed', closedAt, closedBy: closer.id, autoArchiveAt, archiveFailures: 0 });
 
         if (ticket.openerId) {
             await channel.permissionOverwrites.edit(ticket.openerId, { SendMessages: false }).catch(() => {});
@@ -370,7 +383,7 @@ async function reopenTicket(channel, reopener) {
 
 async function sweepAutoArchive(client) {
     const now = Date.now();
-    const due = getAllTicketsFlat().filter(t => t.status === 'closed' && t.autoArchiveAt && t.autoArchiveAt <= now);
+    const due = getAllTicketsFlat().filter(t => isAutoArchiveDue(t, now));
 
     for (const t of due) {
         const guild = client.guilds.cache.get(t.guildId);
@@ -382,8 +395,9 @@ async function sweepAutoArchive(client) {
             continue;
         }
 
-        const result = await archiveTicket(channel, client.user, { wait: false }).catch(err => ({ ok: false, message: err.message }));
-        if (!result.ok && !result.alreadyArchiving) {
+        // Fälligkeit wird unter der Ticket-Sperre erneut geprüft (Wiedereröffnung während des Sweeps).
+        const result = await archiveTicket(channel, client.user, { wait: false, onlyIfDue: true }).catch(err => ({ ok: false, message: err.message }));
+        if (!result.ok && !result.alreadyArchiving && !result.notDue) {
             log.error('Automatische Archivierung fehlgeschlagen', { channelId: t.channelId, reason: result.message });
         }
     }
@@ -442,12 +456,35 @@ async function getOrCreateStaffThread(channel, member) {
     });
 }
 
-/** Archiv-Job endgültig fehlgeschlagen: Ticket wieder bedienbar machen (erneutes Archivieren möglich). */
+/** Nach so vielen endgültig fehlgeschlagenen Archivierungen wird nicht mehr automatisch archiviert. */
+const MAX_AUTO_ARCHIVE_FAILURES = 3;
+/** Wartezeit bis zum nächsten automatischen Versuch nach einem Fehlschlag. */
+const AUTO_ARCHIVE_RETRY_MS = 60 * 60 * 1000;
+
+/**
+ * Archiv-Job endgültig fehlgeschlagen: Ticket wieder bedienbar machen (erneutes Archivieren möglich).
+ * War es geschlossen, wird die automatische Archivierung verschoben (sonst würde der Sweep alle
+ * 5 Minuten erneut scheitern) und nach MAX_AUTO_ARCHIVE_FAILURES Fehlschlägen ganz ausgesetzt.
+ */
 async function onArchiveFailed({ channelId }, error) {
     const ticket = getTicket(channelId);
     if (!ticket || ticket.status !== 'archiving') return;
-    updateTicket(channelId, { status: ticket.archive?.previousStatus || 'open' });
-    log.error('Archivierung endgültig fehlgeschlagen – Ticket wurde wieder freigegeben', { channelId, err: error });
+    const previousStatus = ticket.archive?.previousStatus || 'open';
+    const archiveFailures = (ticket.archiveFailures || 0) + 1;
+    const patch = { status: previousStatus, archiveFailures };
+    if (previousStatus === 'closed') {
+        patch.autoArchiveAt = archiveFailures >= MAX_AUTO_ARCHIVE_FAILURES ? null : Date.now() + AUTO_ARCHIVE_RETRY_MS;
+    }
+    updateTicket(channelId, patch);
+    if (previousStatus === 'closed' && patch.autoArchiveAt === null) {
+        log.error('Archivierung wiederholt fehlgeschlagen – automatische Archivierung ausgesetzt, bitte manuell archivieren', {
+            channelId, archiveFailures, err: error,
+        });
+    } else {
+        log.error('Archivierung endgültig fehlgeschlagen – Ticket wurde wieder freigegeben', {
+            channelId, archiveFailures, nextAutoArchiveAt: patch.autoArchiveAt, err: error,
+        });
+    }
 }
 
 async function onDeleteFailed({ channelId }, error) {
@@ -475,6 +512,9 @@ module.exports = {
     runArchiveJob,
     runDeleteChannelJob,
     runRenameJob,
+    onArchiveFailed,
+    isAutoArchiveDue,
+    MAX_AUTO_ARCHIVE_FAILURES,
     OPENER_PERMS,
     STAFF_PERMS,
     SWEEP_INTERVAL_MS,
