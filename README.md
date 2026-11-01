@@ -4,19 +4,34 @@ Gebaut mit [discord.js v14](https://discord.js.org/) und **Components V2**.
 
 ## Installation auf dem Server (automatisch)
 
-Auf einem Linux-Server mit systemd (z. B. Ubuntu oder Debian) als Administrator:
+Auf einem Linux-Server mit systemd (z. B. Ubuntu oder Debian). Das Repository ist privat – der Server bekommt
+einmalig einen Lese-Schlüssel (Deploy-Key, gilt nur für dieses Repository, nur Lesen):
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/PwiePixel/wintercraft-ticket/main/install.sh -o install.sh
-sudo bash install.sh
-```
+1. Schlüssel erzeugen und anzeigen:
+   ```bash
+   sudo mkdir -p -m 700 /root/.ssh && sudo ssh-keygen -q -t ed25519 -N "" -C wintercraft-server -f /root/.ssh/wintercraft_deploy && sudo cat /root/.ssh/wintercraft_deploy.pub
+   ```
+2. Die angezeigte Zeile auf GitHub eintragen: <https://github.com/PwiePixel/wintercraft-ticket/settings/keys/new>
+   (Title z. B. der Servername; „Allow write access“ **nicht** anhaken).
+3. Code holen und Installer starten (falls `git` fehlt: `sudo apt-get install -y git`):
+   ```bash
+   sudo env GIT_SSH_COMMAND="ssh -i /root/.ssh/wintercraft_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git clone git@github.com:PwiePixel/wintercraft-ticket.git /opt/wintercraft-ticket
+   ```
+   ```bash
+   sudo bash /opt/wintercraft-ticket/install.sh
+   ```
+
+Alternativ `install.sh` auf GitHub öffnen → „Download raw file“, auf den Server laden und `sudo bash install.sh`
+starten – dann übernimmt das Script die Schritte 1–3 selbst.
 
 Das Script installiert Node.js, den Bot, den Autostart und auf Wunsch HTTPS. Es fragt nur nach:
 
 1. **alten Daten** (optional): Ordner der alten Installation oder die alte `db.json` – oder `s`, um den Server danach
    durchsuchen zu lassen. Liegt die Datei auf deinem PC, lade sie vorher hoch (siehe [MIGRATION.md](MIGRATION.md)).
 2. **Bot-Token** (wird bei Discord geprüft; aus einer alten `.env` automatisch übernommen),
-3. **Domain** (optional, für Transkript-Links und Login – ohne Domain läuft alles über die IP-Adresse),
+3. **Domain** (optional, für Transkript-Links und Login – ohne Domain läuft alles über die IP-Adresse) und wie sie
+   per HTTPS erreichbar wird: **Cloudflare Tunnel** (Domain bei Cloudflare; der Installer legt Tunnel und DNS-Eintrag
+   selbst an, keine offenen Ports nötig – einmal einen Link im Browser öffnen und die Domain bestätigen) oder **Caddy**,
 4. **Client-Secret** (optional, für den Login zu Transkripten und Dashboard).
 
 Alles andere (Secrets, Dienstbenutzer, Rechte, Backups) richtet das Script selbst ein. Aktualisieren:

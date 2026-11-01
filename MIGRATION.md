@@ -25,7 +25,7 @@ den alten `data/`-Ordner und die `.env` dorthin kopieren (oder `DATA_DIR` auf de
 
 ### Alte Daten mit dem Installer übernehmen
 
-`install.sh` fragt in Schritt 4 nach den alten Daten. Am besten den **Ordner der alten Installation** angeben – dann
+`install.sh` (Start siehe [DEPLOYMENT.md](DEPLOYMENT.md#automatische-installation-empfohlen)) fragt in Schritt 4 nach den alten Daten. Am besten den **Ordner der alten Installation** angeben – dann
 werden `db.json`, die Transkripte (`data/transcripts`) und die Werte der alten `.env` (Token, Client-Secret, Lookup-API)
 übernommen. Es geht auch nur der alte `data`-Ordner oder nur die `db.json`. Mit `s` sucht der Installer selbst auf
 dem Server nach alten Datenbanken.
