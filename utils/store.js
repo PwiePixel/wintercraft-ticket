@@ -106,14 +106,46 @@ function latestDailyBackup() {
 
 let loadInfo = { source: 'new', recovered: false };
 
+/** Neuestes lesbares Backup (rollierendes .bak, dann tägliche Snapshots). */
+function readNewestBackup() {
+    for (const candidate of [BACKUP_FILE, ...latestDailyBackup()]) {
+        if (!fs.existsSync(candidate)) continue;
+        try {
+            const data = readJsonFile(candidate);
+            if (data) return { data, file: candidate };
+        } catch (backupError) {
+            log.error('Backup ist nicht lesbar', { backup: candidate, err: backupError });
+        }
+    }
+    return null;
+}
+
 function loadDb() {
     if (!fs.existsSync(DB_FILE)) {
+        // Fehlt db.json, obwohl Backups existieren, ist das kein Neustart "auf der grünen Wiese":
+        // Wiederherstellen, statt mit einer leeren Datenbank die Backups zu überschreiben.
+        const backup = readNewestBackup();
+        if (backup) {
+            log.warn('db.json fehlt – Datenbank aus dem neuesten Backup wiederhergestellt. Für einen bewussten Neuanfang auch db.json.bak und data/backups entfernen.', { backup: backup.file });
+            loadInfo = { source: backup.file, recovered: true, reason: 'missing' };
+            return backup.data;
+        }
         loadInfo = { source: 'new', recovered: false };
         return null;
     }
     try {
         const data = readJsonFile(DB_FILE);
-        loadInfo = { source: data ? 'primary' : 'empty', recovered: false };
+        if (!data) {
+            const backup = readNewestBackup();
+            if (backup) {
+                log.warn('db.json ist leer – Datenbank aus dem neuesten Backup wiederhergestellt', { backup: backup.file });
+                loadInfo = { source: backup.file, recovered: true, reason: 'empty' };
+                return backup.data;
+            }
+            loadInfo = { source: 'empty', recovered: false };
+            return null;
+        }
+        loadInfo = { source: 'primary', recovered: false };
         return data;
     } catch (error) {
         const corruptName = `${DB_FILE}.corrupt-${timestamp()}`;
@@ -124,18 +156,11 @@ function loadDb() {
         }
         log.error('db.json ist beschädigt – Datei wurde gesichert, versuche Wiederherstellung aus Backup', { err: error, preservedAs: corruptName });
 
-        for (const candidate of [BACKUP_FILE, ...latestDailyBackup()]) {
-            if (!fs.existsSync(candidate)) continue;
-            try {
-                const data = readJsonFile(candidate);
-                if (data) {
-                    log.warn('Datenbank aus Backup wiederhergestellt', { backup: candidate });
-                    loadInfo = { source: candidate, recovered: true };
-                    return data;
-                }
-            } catch (backupError) {
-                log.error('Backup ist ebenfalls nicht lesbar', { backup: candidate, err: backupError });
-            }
+        const backup = readNewestBackup();
+        if (backup) {
+            log.warn('Datenbank aus Backup wiederhergestellt', { backup: backup.file });
+            loadInfo = { source: backup.file, recovered: true, reason: 'corrupt' };
+            return backup.data;
         }
 
         log.error('Kein lesbares Backup gefunden – starte mit leerer Datenbank. Die beschädigte Datei bleibt zur manuellen Rettung erhalten.', { preservedAs: corruptName });
@@ -404,7 +429,8 @@ if (migrated) {
     log.info('Datenbank-Schema aktualisiert', { schemaVersion: SCHEMA_VERSION });
     save();
 }
-if (!fs.existsSync(DB_FILE)) save();
+// Aus einem Backup wiederhergestellte Daten sofort wieder als gültige db.json sichern.
+if (loadInfo.recovered || !fs.existsSync(DB_FILE)) save();
 
 const has = (obj, key) => obj != null && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key);
 
