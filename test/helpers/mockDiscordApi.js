@@ -75,6 +75,7 @@ class MockDiscordApi {
         this.channels = new Map();
         this.messages = new Map(); // channelId -> [message]
         this.members = new Map(); // `${guildId}:${userId}` -> member
+        this.bans = new Map(); // `${guildId}:${userId}` -> ban
         this.users = new Map();
         this.callbacks = [];
         this.webhookEdits = [];
@@ -176,6 +177,17 @@ class MockDiscordApi {
                 'X-RateLimit-Reset-After': ((bucket.resetAt - now) / 1000).toFixed(3),
                 'X-RateLimit-Bucket': hash,
             },
+        };
+    }
+
+    userRecord(userId) {
+        return this.users.get(userId) || { id: String(userId), username: `user${String(userId).slice(-4)}`, discriminator: '0', avatar: null, global_name: null };
+    }
+
+    memberRecord(userId, { roles = [] } = {}) {
+        return {
+            user: this.userRecord(userId), roles, joined_at: new Date().toISOString(), deaf: false, mute: false, flags: 0,
+            pending: false, nick: null, avatar: null, premium_since: null, communication_disabled_until: null,
         };
     }
 
@@ -363,11 +375,52 @@ class MockDiscordApi {
             return ok(200, message);
         }
         if ((m = /^\/guilds\/(\d+)\/members\/(\d+)$/.exec(pathname))) {
+            const key = `${m[1]}:${m[2]}`;
             if (method === 'GET') {
-                const member = this.members.get(`${m[1]}:${m[2]}`);
+                const member = this.members.get(key);
                 return member ? ok(200, member) : ok(404, { message: 'Unknown Member', code: 10007 });
             }
-            if (method === 'PATCH') return ok(200, this.members.get(`${m[1]}:${m[2]}`) || {});
+            if (method === 'PATCH') {
+                // z. B. Timeout (communication_disabled_until), Nickname, Rollen
+                const member = this.members.get(key) || this.memberRecord(m[2]);
+                Object.assign(member, body || {});
+                this.members.set(key, member);
+                return ok(200, member);
+            }
+            if (method === 'DELETE') {
+                // Kick
+                this.members.delete(key);
+                return ok(204);
+            }
+        }
+        if ((m = /^\/guilds\/(\d+)\/bans\/(\d+)$/.exec(pathname))) {
+            const key = `${m[1]}:${m[2]}`;
+            if (method === 'PUT') {
+                this.bans.set(key, { user: this.userRecord(m[2]), reason: null, deleteMessageSeconds: body?.delete_message_seconds ?? 0 });
+                this.members.delete(key);
+                return ok(204);
+            }
+            if (method === 'GET') {
+                const ban = this.bans.get(key);
+                return ban ? ok(200, { user: ban.user, reason: ban.reason }) : ok(404, { message: 'Unknown Ban', code: 10026 });
+            }
+            if (method === 'DELETE') {
+                if (!this.bans.has(key)) return ok(404, { message: 'Unknown Ban', code: 10026 });
+                this.bans.delete(key);
+                return ok(204);
+            }
+        }
+        if (pathname === '/users/@me/channels' && method === 'POST') {
+            // DM-Kanal (z. B. Benachrichtigung bei Bann/Kick/Verwarnung)
+            const dm = { id: snowflake(), type: 1, recipients: [this.userRecord(body?.recipient_id)], last_message_id: null };
+            this.channels.set(dm.id, dm);
+            return ok(200, dm);
+        }
+        if ((m = /^\/channels\/(\d+)\/messages\/bulk-delete$/.exec(pathname)) && method === 'POST') {
+            const ids = new Set(body?.messages || []);
+            const list = this.messages.get(m[1]) || [];
+            this.messages.set(m[1], list.filter(msg => !ids.has(msg.id)));
+            return ok(204);
         }
         if ((m = /^\/users\/(\d+)$/.exec(pathname)) && method === 'GET') {
             const user = this.users.get(m[1]);
