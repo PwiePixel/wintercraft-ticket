@@ -737,3 +737,249 @@ Rohdaten (JSON):
   }
 ]
 ```
+
+## Lauf 4 – finaler Stand nach Review-Fixes (lokale Queue, simulierte Rate-Limits)
+
+> Automatisch erzeugt mit `node scripts/loadtest.js --write LOADTEST-RESULTS.md` am 2026-11-01T15:19:13.220Z.
+> Ohne Discord: Mock-API in eigenem Prozess, echte discord.js-REST-Schicht, signierte HTTP-Interactions.
+
+**Umgebung:** Node v22.23.4, 4 Kerne (Intel(R) Xeon(R) Processor @ 2.10GHz), Queue-Treiber `local`,
+`TICKET_CREATE_CONCURRENCY=4`, simulierte API-Latenz 80 ms ± 40 ms.
+
+**Simulierte Rate-Limits (Annahmen, Discord veröffentlicht keine festen Werte):**
+- `POST /guilds/:id/channels`: 10 Anfragen pro 10 s
+- `POST /channels/:id/messages`: 5 Anfragen pro 5 s
+- `PATCH /webhooks/:id/:token/messages/@original`: 5 Anfragen pro 2 s
+
+### Durchsatz, Latenz, Fehler
+
+| Szenario | Anfragen | Tickets | Duplikate verhindert | Fehler | Bestätigung ms (p50/p95/max) | Ende-zu-Ende ms (p50/p95/max) | Queue-Wartezeit ms (p50/p95/max) |
+|---|---|---|---|---|---|---|---|
+| 10 parallel | 10 | 10 | 0 | 0 (0 %) | 39 / 50 / 50 | 911 / 1442 / 1442 | 436 / 914 / 914 |
+| 25 parallel | 25 | 25 | 0 | 0 (0 %) | 60 / 81 / 82 | 10924 / 21226 / 21330 | 1282 / 11600 / 20795 |
+| 50 parallel | 50 | 50 | 0 | 0 (0 %) | 60 / 98 / 100 | 21400 / 42176 / 51461 | 20901 / 41582 / 41771 |
+| 10 Nutzer × 3 Klicks | 30 | 10 | 20 | 0 (0 %) | 57 / 79 / 80 | 1157 / 1658 / 1658 | 392 / 1096 / 1096 |
+
+### Datenbank-, REST- und Ressourcenlast (Bot-Prozess)
+
+| Szenario | DB-Schreibvorgänge | DB-Mutationen | geschrieben KB | REST-Anfragen | HTTP 429 | RL-Wartevorgänge | CPU (1 Kern) | Peak-RSS MB | Event-Loop-Lag ms (p99/max) |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 parallel | 28 | 150 | 383 | 50 | 0 | 0 | 21.6 % | 100 | 15.1 / 28.4 |
+| 25 parallel | 71 | 375 | 3395 | 125 | 0 | 2 | 3.9 % | 89 | 11.5 / 37.5 |
+| 50 parallel | 136 | 751 | 16005 | 251 | 0 | 5 | 3.6 % | 102 | 11 / 40.6 |
+| 10 Nutzer × 3 Klicks | 33 | 150 | 4684 | 70 | 0 | 5 | 21.7 % | 103 | 13 / 25.1 |
+
+Rohdaten (JSON):
+
+```json
+[
+  {
+    "name": "10 parallel",
+    "requests": 10,
+    "users": 10,
+    "ticketsCreated": 10,
+    "duplicatesPrevented": 0,
+    "failed": 0,
+    "errorRate": 0,
+    "ackMs": {
+      "n": 10,
+      "avg": 40,
+      "p50": 39,
+      "p95": 50,
+      "max": 50
+    },
+    "ackOverDeadline": 0,
+    "httpErrors": 0,
+    "endToEndMs": {
+      "n": 10,
+      "avg": 948,
+      "p50": 911,
+      "p95": 1442,
+      "max": 1442
+    },
+    "queueWaitMs": {
+      "n": 10,
+      "avg": 399,
+      "p50": 436,
+      "p95": 914,
+      "max": 914
+    },
+    "wallMs": 1656,
+    "db": {
+      "writes": 28,
+      "writtenKb": 383,
+      "mutations": 150,
+      "fileKb": 16
+    },
+    "rest": {
+      "requests": 50,
+      "responses429": 0,
+      "rateLimitWaits": 0,
+      "maxParallelAtApi": 6
+    },
+    "resources": {
+      "cpuMs": 357,
+      "cpuPercentOfOneCore": 21.6,
+      "peakRssMb": 100,
+      "eventLoopLagP99Ms": 15.1,
+      "eventLoopLagMaxMs": 28.4
+    }
+  },
+  {
+    "name": "25 parallel",
+    "requests": 25,
+    "users": 25,
+    "ticketsCreated": 25,
+    "duplicatesPrevented": 0,
+    "failed": 0,
+    "errorRate": 0,
+    "ackMs": {
+      "n": 25,
+      "avg": 55,
+      "p50": 60,
+      "p95": 81,
+      "max": 82
+    },
+    "ackOverDeadline": 0,
+    "httpErrors": 0,
+    "endToEndMs": {
+      "n": 25,
+      "avg": 9081,
+      "p50": 10924,
+      "p95": 21226,
+      "max": 21330
+    },
+    "queueWaitMs": {
+      "n": 25,
+      "avg": 5626,
+      "p50": 1282,
+      "p95": 11600,
+      "max": 20795
+    },
+    "wallMs": 21364,
+    "db": {
+      "writes": 71,
+      "writtenKb": 3395,
+      "mutations": 375,
+      "fileKb": 54
+    },
+    "rest": {
+      "requests": 125,
+      "responses429": 0,
+      "rateLimitWaits": 2,
+      "maxParallelAtApi": 7
+    },
+    "resources": {
+      "cpuMs": 831,
+      "cpuPercentOfOneCore": 3.9,
+      "peakRssMb": 89,
+      "eventLoopLagP99Ms": 11.5,
+      "eventLoopLagMaxMs": 37.5
+    }
+  },
+  {
+    "name": "50 parallel",
+    "requests": 50,
+    "users": 50,
+    "ticketsCreated": 50,
+    "duplicatesPrevented": 0,
+    "failed": 0,
+    "errorRate": 0,
+    "ackMs": {
+      "n": 50,
+      "avg": 61,
+      "p50": 60,
+      "p95": 98,
+      "max": 100
+    },
+    "ackOverDeadline": 0,
+    "httpErrors": 0,
+    "endToEndMs": {
+      "n": 50,
+      "avg": 22144,
+      "p50": 21400,
+      "p95": 42176,
+      "max": 51461
+    },
+    "queueWaitMs": {
+      "n": 50,
+      "avg": 18509,
+      "p50": 20901,
+      "p95": 41582,
+      "max": 41771
+    },
+    "wallMs": 51590,
+    "db": {
+      "writes": 136,
+      "writtenKb": 16005,
+      "mutations": 751,
+      "fileKb": 129
+    },
+    "rest": {
+      "requests": 251,
+      "responses429": 0,
+      "rateLimitWaits": 5,
+      "maxParallelAtApi": 7
+    },
+    "resources": {
+      "cpuMs": 1838,
+      "cpuPercentOfOneCore": 3.6,
+      "peakRssMb": 102,
+      "eventLoopLagP99Ms": 11,
+      "eventLoopLagMaxMs": 40.6
+    }
+  },
+  {
+    "name": "10 Nutzer × 3 Klicks",
+    "requests": 30,
+    "users": 10,
+    "ticketsCreated": 10,
+    "duplicatesPrevented": 20,
+    "failed": 0,
+    "errorRate": 0,
+    "ackMs": {
+      "n": 30,
+      "avg": 55,
+      "p50": 57,
+      "p95": 79,
+      "max": 80
+    },
+    "ackOverDeadline": 0,
+    "httpErrors": 0,
+    "endToEndMs": {
+      "n": 10,
+      "avg": 1070,
+      "p50": 1157,
+      "p95": 1658,
+      "max": 1658
+    },
+    "queueWaitMs": {
+      "n": 10,
+      "avg": 434,
+      "p50": 392,
+      "p95": 1096,
+      "max": 1096
+    },
+    "wallMs": 1704,
+    "db": {
+      "writes": 33,
+      "writtenKb": 4684,
+      "mutations": 150,
+      "fileKb": 145
+    },
+    "rest": {
+      "requests": 70,
+      "responses429": 0,
+      "rateLimitWaits": 5,
+      "maxParallelAtApi": 22
+    },
+    "resources": {
+      "cpuMs": 369,
+      "cpuPercentOfOneCore": 21.7,
+      "peakRssMb": 103,
+      "eventLoopLagP99Ms": 13,
+      "eventLoopLagMaxMs": 25.1
+    }
+  }
+]
+```

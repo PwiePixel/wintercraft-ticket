@@ -48,13 +48,27 @@ Signaturen, Tokens und Interaction-Inhalte werden nie geloggt.
   `deferReply`). Spätere `reply()`/`update()`-Aufrufe werden in `editReply`/`followUp` übersetzt; ein Modal ist
   danach nicht mehr möglich (Fehlercode `INTERACTION_AUTO_DEFERRED`, wird sauber gemeldet). Alle Handler mit
   längerer Arbeit (Ticket-Erstellung, Archivieren, Moderation, TempVoice-Aktionen) bestätigen ohnehin sofort.
+- **Komponenten nach unsichtbarem Auto-Defer:** Nach `deferUpdate` (Typ 6) ist `@original` die Nachricht *mit*
+  der Komponente (z. B. das Ticket-Panel). Ruft der Handler danach `deferReply()`/`reply()` auf, legt die Runtime
+  eine eigene Antwortnachricht an (Follow-up) und leitet `editReply()`, `fetchReply()` und `deleteReply()` auf
+  diese um – die Panel-Nachricht wird nie überschrieben. Die Ticket-Erstellung speichert das Ziel mit, damit auch
+  der Erstellungs-Job (ggf. nach einem Neustart) die richtige Nachricht bearbeitet.
+- Beim Bearbeiten einer Antwort wird das Ephemeral-Flag entfernt (die Sichtbarkeit steht mit der Erstantwort fest).
 - Antwortet ein Handler gar nicht, schließt die Runtime die Interaction ab (statt „Die Anwendung reagiert nicht“).
+  Hat sie bereits automatisch mit „denkt nach …“ (Typ 5) bestätigt, wird dieser Platzhalter mit einem Hinweis
+  aufgelöst, statt bis zum Ablauf des Tokens stehen zu bleiben.
+- **Verbindungsabbruch:** Schließt Discord oder der Reverse-Proxy die HTTP-Verbindung vor der Antwort, kehrt die
+  Antwortfunktion trotzdem sofort zurück (spätestens nach 5 s) und meldet „nicht zugestellt“. Der Handler erhält
+  dann einen kontrollierten Fehler (`INTERACTION_HTTP_CLOSED`), die Interaction zählt als abgelaufen
+  (`interactions_expired_total`), und es bleibt kein hängender Request-Handler zurück.
 
 ## Doppelte Verarbeitung verhindern
 
 - `interactions/dedupe.js`: Jede Interaction-ID wird genau einmal beansprucht (TTL 15 min = Token-Gültigkeit;
   mit Redis zusätzlich prozessübergreifend per `SET NX PX`). Das gilt für Gateway und HTTP gemeinsam – kommt
   dieselbe Interaction (z. B. bei Fehlkonfiguration oder beim Session-Resume) doppelt an, wird sie verworfen.
+- Die Redis-Abfrage hat ein Zeitlimit von 300 ms: Ein hängendes Redis darf die 3-Sekunden-Frist nicht aufbrauchen.
+  Bei Zeitüberschreitung oder Fehler gilt der lokale Cache (im Einzelprozess vollständig ausreichend).
 - Für die Ticket-Erstellung gibt es zusätzlich eine **persistente** Prüfung (überlebt Neustarts), siehe TICKETS.md.
 
 ## Einrichtung im Discord Developer Portal
@@ -81,4 +95,4 @@ jederzeit, ein Umschalten ist ohne Neustart möglich.
 | `interactions_expired_total{source}` | zu spät (Discord-Fehler 10062) |
 | `interactions_unanswered_total{source,kind}` | von der Runtime abgeschlossene, unbeantwortete Interactions |
 | `interactions_handler_errors_total{kind}`, `interactions_handler_duration_ms{kind}` | Fehler/Laufzeit der Handler |
-| `interactions_http_requests_total{result}` | Endpoint-Ergebnisse (accepted, ping, bad_signature, stale_timestamp, malformed …) |
+| `interactions_http_requests_total{result}` | Endpoint-Ergebnisse (accepted, ping, bad_signature, stale_timestamp, malformed, client_gone …) |

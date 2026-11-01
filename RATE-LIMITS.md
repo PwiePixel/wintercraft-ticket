@@ -29,14 +29,16 @@ und Kanal; @discordjs/rest führt dafür eine eigene Sublimit-Queue). Der Bot z�
 
 - antwortet bei TempVoice sofort mit „nächste Umbenennung möglich in …“,
 - setzt bei Ticket-Prioritäten den Wert **sofort in der Datenbank** (Log-Embed und Transkript nutzen ihn) und
-  holt das Emoji im Kanalnamen per Job nach.
+  holt das Emoji im Kanalnamen per Job nach,
+- benennt nur um, wenn sich das Prioritäts-Präfix tatsächlich ändert. Discord normalisiert Kanalnamen
+  (Leerzeichen → `-`); ein reiner Textvergleich hätte sonst bei jedem Lauf eine der zwei Umbenennungen verbraucht.
 
 ## Wiederholungen (Retry mit Backoff)
 
 | Ebene | Mechanismus |
 |---|---|
 | REST (@discordjs/rest) | 429: Warten auf `retry_after` + erneuter Versuch; 5xx/ECONNRESET/Timeout: bis zu `REST_RETRIES` Versuche |
-| Jobs (Queue) | Exponentieller Backoff mit Jitter (z. B. Ticket-Erstellung 1,5 s … 30 s, max. 5 Versuche); `retry_after` von Rate-Limits wird exakt eingehalten; 4xx-Fehler (fehlende Rechte, unbekannter Kanal) werden **nicht** wiederholt |
+| Jobs (Queue) | Exponentieller Backoff mit Jitter (z. B. Ticket-Erstellung 1,5 s … 30 s, max. 5 Versuche); `retry_after` von Rate-Limits wird exakt eingehalten; 4xx-Fehler (fehlende Rechte, unbekannter Kanal) werden **nicht** wiederholt. Zeitlimit je Job (z. B. `TICKET_CREATE_TIMEOUT_MS`): Abbruch wird angefordert, über Erfolg/Retry entscheidet aber erst das tatsächliche Ende des Jobs – nie laufen zwei Versuche desselben Jobs parallel |
 | Verschieben (Defer) | z. B. Umbenennungs-Budget: Job wird zeitversetzt neu eingeplant, zählt nicht als Fehlversuch |
 
 ## Monitoring

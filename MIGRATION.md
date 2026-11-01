@@ -71,3 +71,7 @@ Hinweise:
 | `data/db.json.corrupt-*` | automatisch beiseitegelegte, beschädigte Dateien |
 
 Wiederherstellen: Bot stoppen → gewünschte Datei nach `data/db.json` kopieren → Bot starten.
+
+Automatisch: Ist `data/db.json` beschädigt, leer oder fehlt sie, obwohl Backups existieren, lädt der Bot beim Start
+das neueste lesbare Backup (`db.json.bak`, dann Tages-Snapshots), speichert es sofort als `db.json` und meldet das
+im Log. Für einen bewussten Neuanfang daher auch `db.json.bak` und `data/backups/` entfernen.

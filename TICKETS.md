@@ -30,9 +30,17 @@ Ticket:      open ⇄ closed (weich, mit Frist) ──► archiving ──► ar
      Speicherung abstürzte,
    - Setup-Schritte einzeln quittiert: Willkommensnachricht → Formular-Antworten → Rollen-Ping (wird wieder
      gelöscht) → Link an den Nutzer → Account-Karte,
-   - Interaction-Token wird danach aus der Datenbank gelöscht.
+   - Interaction-Token wird danach aus der Datenbank gelöscht,
+   - wurde ein bereits angelegter Kanal zwischenzeitlich gelöscht (z. B. vom Team), legt der Job **keinen**
+     Ersatzkanal an, sondern schließt die Erstellung ab.
+   - Das Einreihen hat ein Zeitlimit (5 s): Hängt die Queue (z. B. Redis), bekommt der Nutzer eine Meldung,
+     und die Reservierung wird zurückgenommen.
 6. **Kategorie voll?** Discord erlaubt max. 50 Kanäle pro Kategorie. Ist die Ticket-Kategorie voll, legt der Bot
    automatisch eine Überlauf-Kategorie mit denselben Berechtigungen an (`Tickets (2)`, …) und nutzt sie weiter.
+   Parallele Erstellungen **reservieren** ihren Platz pro Server unter einer Sperre, sodass sie die 50 nicht
+   gemeinsam überschreiten. Meldet Discord eine Kategorie trotzdem als voll (400 / 50035 mit Feldfehler an
+   `parent_id`, z. B. weil der Cache nicht alle Kanäle kennt), wird sie 60 s übersprungen und die nächste
+   Kategorie verwendet – das Ticket entsteht trotzdem.
 
 ## Szenarien (alle automatisiert getestet, `test/tickets.scenarios.test.js`)
 
@@ -43,7 +51,8 @@ Ticket:      open ⇄ closed (weich, mit Frist) ──► archiving ──► ar
 | C: verspätete/erneute Zustellung | Replay → HTTP 409 / verworfen; zu alte Signatur → 401; abgelaufene Interaction (10062) → kein Ticket |
 | D: Datenbank kurz nicht erreichbar | Schreibversuche mit Backoff; bis 3 s Ausfall wird überbrückt, danach sauberer Abbruch mit Hinweis + Nummer-Rollback |
 | E: HTTP 429 | discord.js wartet und wiederholt; lange Wartezeiten → Job wird zeitversetzt neu eingeplant, Nutzer erhält Zwischenmeldung |
-| F: Neustart während der Erstellung | unterbrochene Jobs laufen nach dem Start weiter; bereits angelegte Kanäle werden wiedergefunden (kein Duplikat); erledigte Setup-Schritte werden nicht wiederholt; > 24 h alte, hängende Erstellungen werden sauber beendet |
+| F: Neustart während der Erstellung | unterbrochene Jobs laufen nach dem Start weiter; bereits angelegte Kanäle werden wiedergefunden (kein Duplikat); erledigte Setup-Schritte werden nicht wiederholt; gelöschte Kanäle werden nicht neu angelegt; > 24 h alte, hängende Erstellungen werden sauber beendet |
+| Kategorie-Limit | 48 belegte Plätze + 4 gleichzeitige Tickets → 2 in der Hauptkategorie, 2 in der Überlauf-Kategorie, keine Ablehnung durch Discord |
 
 ## Schließen, Wiedereröffnen, Team-Thread, Verschieben
 
@@ -66,13 +75,21 @@ Jeder Schritt wird im Ticket-Datensatz quittiert und bei einer Wiederholung übe
 5. Löschen des Kanals als **persistenter, verzögerter Job** (`TICKET_DELETE_DELAY_MS`, Standard 5 s) – übersteht
    Neustarts; danach wird der Datensatz entfernt.
 
-Schlägt die Archivierung endgültig fehl, wird das Ticket wieder freigegeben (erneut archivierbar).
+Schlägt die Archivierung endgültig fehl, wird das Ticket wieder freigegeben (erneut archivierbar). War es
+geschlossen, verschiebt sich die automatische Archivierung um 1 Stunde (statt alle 5 Minuten erneut zu scheitern);
+nach 3 Fehlschlägen wird sie ausgesetzt und ein Fehler geloggt – dann bitte manuell archivieren. Erneutes
+Schließen setzt den Zähler zurück.
+
+Der Auto-Sweep prüft die Fälligkeit **unter der Ticket-Sperre** erneut: Wird ein Ticket während des Sweeps wieder
+geöffnet, wird es nicht archiviert.
 
 ## Priorität
 
 Die Priorität wird sofort in der Datenbank gespeichert (maßgeblich für Log-Embed und Transkript-Badge). Das Emoji
 im Kanalnamen setzt ein Job unter Beachtung von Discords Umbenennungslimit; ändert jemand die Priorität, während
-die Umbenennung läuft, wird genau einmal nachgezogen (kein „verlorenes Update“).
+die Umbenennung läuft, wird genau einmal nachgezogen (kein „verlorenes Update“). Ob umbenannt werden muss,
+entscheidet allein das Prioritäts-Präfix – Discord normalisiert Kanalnamen (Leerzeichen → `-`), ein reiner
+Textvergleich würde sonst bei jedem Lauf das knappe Umbenennungslimit verbrauchen.
 
 ## Datenbank
 
@@ -88,7 +105,9 @@ die Umbenennung läuft, wird genau einmal nachgezogen (kein „verlorenes Update
 
 Schreiben: gebündelt (25 ms), atomar (tmp → fsync → rename → fsync Verzeichnis). Backups: `db.json.bak` (stündlich),
 `data/backups/db-YYYY-MM-DD.json` (14 Tage), vor jeder Schema-Migration `db-pre-v2-*.json`. Eine beschädigte
-`db.json` wird nie überschrieben, sondern als `db.json.corrupt-*` gesichert und aus dem Backup geladen.
+`db.json` wird nie überschrieben, sondern als `db.json.corrupt-*` gesichert und aus dem Backup geladen. Fehlt
+`db.json` oder ist sie leer, obwohl Backups existieren, wird ebenfalls aus dem neuesten Backup geladen und sofort
+gespeichert (für einen bewussten Neuanfang auch `db.json.bak` und `data/backups` entfernen).
 
 ## Metriken
 
@@ -103,5 +122,6 @@ Schreiben: gebündelt (25 ms), atomar (tmp → fsync → rename → fsync Verzei
 | `queue_length{type}`, `queue_delayed{type}`, `queue_active{type}`, `queue_failed_current{type}` | Warteschlangen |
 | `queue_job_wait_ms{type}`, `queue_job_duration_ms{type}` | Queue-Latenz und Laufzeit |
 | `queue_jobs_failed_total{type}`, `queue_jobs_retried_total{type,reason}`, `queue_jobs_recovered_total` | Fehler, Retries, Wiederaufnahmen |
+| `queue_job_timeouts_total{type}` | Jobs über ihrem Zeitlimit (Abbruch angefordert; entschieden wird erst, wenn der Job wirklich endet) |
 
 `/status` enthält zusätzlich „Tickets heute“, offene Tickets und die letzten 7 Tage.

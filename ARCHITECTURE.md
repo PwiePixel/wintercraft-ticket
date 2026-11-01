@@ -96,6 +96,7 @@ alle Discord-Aufrufe über die eine REST-Instanz, Zustand über `store.js`.
 | Zusätzliche Infrastruktur | keine | Redis-Server (Betrieb, Updates, Backups, Monitoring) |
 | Persistenz/Wiederaufnahme | ja (db.json) | ja (Redis, Stalled-Checker) |
 | Deduplizierung, Retry, Backoff, Dead-Letter | ja | ja |
+| Weiches Zeitlimit (Abbruch anfordern, Ende abwarten) | ja | ja |
 | Mehrere Prozesse/Server | nein | ja |
 | Neue Abhängigkeiten | keine | `bullmq`, `ioredis` (optional) |
 
@@ -103,7 +104,7 @@ alle Discord-Aufrufe über die eine REST-Instanz, Zustand über `store.js`.
 LOADTEST-RESULTS.md: identische Werte), aber zusätzliche Betriebsrisiken. Deshalb ist die lokale Queue Standard.
 Der BullMQ-Treiber ist vollständig implementiert und getestet (gleicher Vertragstest wie die lokale Queue) und wird
 mit `QUEUE_DRIVER=redis` + `REDIS_URL` aktiviert. Die Interaction-Deduplizierung nutzt dann zusätzlich Redis
-(`SET NX PX`), damit sie auch über Prozessgrenzen hinweg greift.
+(`SET NX PX`, Zeitlimit 300 ms, danach lokaler Cache), damit sie auch über Prozessgrenzen hinweg greift.
 
 **Umschalten sinnvoll, sobald** mehrere Bot-Prozesse/Shards laufen, Transkripte in einen eigenen Worker
 ausgelagert werden sollen oder der Interactions-Endpoint horizontal skaliert wird.
