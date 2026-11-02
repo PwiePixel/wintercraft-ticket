@@ -1,5 +1,5 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { PRIORITIES, ORDER, applyTicketPriority, renameDelayNote } = require('../../utils/priority');
+const { PRIORITIES, ORDER, respondToPriorityChange } = require('../../utils/priority');
 const { getTicket } = require('../../utils/store');
 const { busyMessage } = require('../../tickets/locks');
 const { isTeamMember } = require('../../utils/teamAccess');
@@ -32,11 +32,6 @@ module.exports = {
             return interaction.reply(E.error('❌ Ungültige Priorität.', true));
         }
 
-        await interaction.deferReply();
-        const priority = await applyTicketPriority(interaction.channel, level);
-
-        await interaction.editReply({
-            embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.${renameDelayNote(priority)}`, priority.color)],
-        });
+        await respondToPriorityChange(interaction, level);
     },
 };

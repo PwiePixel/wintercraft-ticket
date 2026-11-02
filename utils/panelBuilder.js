@@ -16,6 +16,9 @@ const drafts = new Map();
 const MAX_ROLES_PER_CATEGORY = 5;
 const MAX_QUESTIONS = 5;
 const MAX_CATEGORIES = 24;
+// Gleiche Grenzen wie im Formular von /create-panel
+const MAX_PANEL_TEXT = 3500;
+const MAX_PANEL_NAME = 80;
 const DRAFT_TTL = 30 * 60 * 1000;
 
 function baseDraft({ id, guildId, text, name, channelId, ownerId }) {
@@ -95,6 +98,14 @@ function pruneExpiredDrafts(now = Date.now()) {
         }
     }
     return removed;
+}
+
+/** Panel-Text und internen Namen ändern (Button „Panel-Text“ im Builder). Leerer Text wird abgelehnt. */
+function updatePanelText(draft, { text, name }) {
+    if (typeof text !== 'string' || !text.trim()) return false;
+    draft.text = text;
+    draft.name = name?.trim() ? name.trim().slice(0, MAX_PANEL_NAME) : null;
+    return true;
 }
 
 function addCategory(draft, { name, description, emoji, questions = [] }) {
@@ -413,6 +424,7 @@ function renderBuilder(draft) {
     rows.push(new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`pb_addcat_${draft.id}`).setLabel('Kategorie hinzufügen').setEmoji('➕').setStyle(ButtonStyle.Primary).setDisabled(draft.categories.length >= MAX_CATEGORIES),
         new ButtonBuilder().setCustomId(`pb_delcat_${draft.id}`).setLabel('Letzte entfernen').setEmoji('➖').setStyle(ButtonStyle.Secondary).setDisabled(draft.categories.length === 0),
+        new ButtonBuilder().setCustomId(`pb_edittext_${draft.id}`).setLabel('Panel-Text').setEmoji('✏️').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`pb_publish_${draft.id}`).setLabel(draft.editingExistingPanel ? 'Aktualisieren' : 'Veröffentlichen').setEmoji('✅').setStyle(ButtonStyle.Success).setDisabled(!canPublish),
         new ButtonBuilder().setCustomId(`pb_cancel_${draft.id}`).setLabel('Abbrechen').setEmoji('❌').setStyle(ButtonStyle.Danger)
     ));
@@ -424,11 +436,14 @@ module.exports = {
     MAX_ROLES_PER_CATEGORY,
     MAX_CATEGORIES,
     MAX_QUESTIONS,
+    MAX_PANEL_TEXT,
+    MAX_PANEL_NAME,
     createDraft,
     loadPanelIntoDraft,
     getDraft,
     deleteDraft,
     pruneExpiredDrafts,
+    updatePanelText,
     addCategory,
     removeLastCategory,
     assignPendingCategoryRoles,

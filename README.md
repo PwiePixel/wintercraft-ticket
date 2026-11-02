@@ -72,7 +72,9 @@ Für **@everyone** ist der Kanal unsichtbar.
   Ticket-**Panels** selbst werden über `/create-panel` gebaut (beliebig viele).
 - `/create-panel` – öffnet einen **interaktiven Panel-Builder (Formular)**, mit
   dem ihr **beliebig viele eigene Panels** mit **eigenen Departments** baut:
-  1. Formular ausfüllen (Panel-Text, optionaler interner Name).
+  1. Formular ausfüllen (Panel-Text, optionaler interner Name). Beides lässt
+     sich im Builder jederzeit über den Button **✏️ Panel-Text** ändern – das
+     Formular ist dann mit dem aktuellen Text vorausgefüllt.
   2. Mit **Kategorie hinzufügen** einen Ticket-Typ anlegen: Name,
      Beschreibung, Emoji – und optional direkt im selben Formular bis zu
      **5 Formular-Fragen** (eine pro Zeile), die beim Öffnen eines Tickets
@@ -111,8 +113,10 @@ Für **@everyone** ist der Kanal unsichtbar.
   "hängen bleibt" und man sie nicht versehentlich für ein neues Ticket hält.
 - **`/edit-panel`** – bearbeitet ein **bereits veröffentlichtes** Panel: eine
   Auswahlliste zeigt alle Panels dieses Servers, danach öffnet sich derselbe
-  Builder wie bei `/create-panel` (inkl. Kategorien, Rollen, Log-Kanälen,
-  Formular-Fragen). Beim erneuten „Veröffentlichen" wird – sofern derselbe
+  Builder wie bei `/create-panel` (inkl. **Panel-Text** über **✏️ Panel-Text**,
+  Kategorien, Rollen, Log-Kanälen, Formular-Fragen). Änderungen am Text werden
+  erst mit **Aktualisieren** übernommen; **Abbrechen** verwirft sie. Beim
+  erneuten „Veröffentlichen" wird – sofern derselbe
   Zielkanal gewählt bleibt – die **bestehende Panel-Nachricht in-place
   aktualisiert** statt eine neue gesendet, damit sich an Position/Historie im
   Kanal nichts ändert.
@@ -152,7 +156,12 @@ Für **@everyone** ist der Kanal unsichtbar.
 - **Prioritäten-System**: Team-Mitglieder setzen im Ticket per Auswahlmenü oder
   mit `/priority` die Dringlichkeit – 🟢 Niedrig, 🟡 Mittel, 🟠 Hoch, 🔴 Dringend.
   Die Priorität erscheint als Emoji-Präfix im Kanalnamen (bleibt nach Neustart
-  erhalten) und wird im Ticket als farbiges Embed angekündigt. Beim Archivieren
+  erhalten) und wird im Ticket als farbiges Embed angekündigt. Muss das
+  Umbenennen wegen Discords Limit (2 Umbenennungen pro 10 Minuten) warten, sieht
+  den Hinweis darauf nur das Teammitglied, das die Priorität gesetzt hat – im
+  Ticket steht nur die Änderung selbst. Wird eine Stufe gewählt, die schon
+  gesetzt ist (z. B. zwei gleichzeitige Klicks), gibt es ebenfalls nur eine
+  private Info statt einer weiteren Nachricht im Ticket. Beim Archivieren
   taucht sie sowohl im **Ticket-Log-Embed** als eigenes Feld als auch als
   **farbiger Badge im HTML-Transkript** auf.
 

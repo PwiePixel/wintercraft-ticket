@@ -109,6 +109,12 @@ die Umbenennung läuft, wird genau einmal nachgezogen (kein „verlorenes Update
 entscheidet allein das Prioritäts-Präfix – Discord normalisiert Kanalnamen (Leerzeichen → `-`), ein reiner
 Textvergleich würde sonst bei jedem Lauf das knappe Umbenennungslimit verbrauchen.
 
+Im Ticket wird nur die Änderung selbst angekündigt. Den Hinweis, dass der Kanalname wegen des Limits erst später
+angepasst wird, bekommt nur das Teammitglied, das die Priorität gesetzt hat (ephemere Folgenachricht). Vergleich
+und Speichern der Stufe laufen synchron vor der ersten Antwort: Wählen zwei Teammitglieder gleichzeitig dieselbe
+Stufe, wird sie nur einmal angekündigt, die zweite Person erhält eine private Info („bereits gesetzt“). Bei Tickets
+aus dem Altbestand ohne gespeicherte Priorität gilt das Emoji im Kanalnamen als aktuelle Stufe.
+
 ## Datenbank
 
 `data/db.json` (Schema-Version 2):
