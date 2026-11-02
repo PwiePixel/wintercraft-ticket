@@ -120,6 +120,13 @@ Für **@everyone** ist der Kanal unsichtbar.
   Zielkanal gewählt bleibt – die **bestehende Panel-Nachricht in-place
   aktualisiert** statt eine neue gesendet, damit sich an Position/Historie im
   Kanal nichts ändert.
+- **`/delete-panel`** – löscht ein Panel: Panel auswählen → Rückfrage →
+  **Endgültig löschen**. Die Panel-Nachricht im Kanal wird entfernt, das Panel
+  erscheint nicht mehr in `/edit-panel`, und über eine alte Panel-Nachricht
+  lassen sich keine Tickets mehr öffnen. **Laufende Tickets** aus dem Panel
+  bleiben bestehen und funktionieren normal weiter (inkl. der Rechte ihres
+  Teams); erst wenn das letzte davon archiviert ist, verschwindet das Panel
+  auch aus der Datenbank.
 - Beim Öffnen wird ein privater Kanal unter der konfigurierten Ticket-Kategorie
   erstellt (`/config ticket-category`), die zuständige(n) Rolle(n) werden
   automatisch berechtigt und kurz angepingt. Jedes Ticket bekommt eine
@@ -308,7 +315,7 @@ Ablehnungsmeldung. Zwei getrennte Prüfungen:
   davon bewusst **unabhängig** und für jeden im Ticket nutzbar, inkl. des
   Erstellers – siehe [🔒 Schließen vs. 🗄️ Archivieren](#-schließen-vs-️-archivieren).
 
-`/config`, `/setup`, `/create-panel`, `/edit-panel` und `/department` bleiben
+`/config`, `/setup`, `/create-panel`, `/edit-panel`, `/delete-panel` und `/department` bleiben
 bewusst **Administrator**-only, da sie die Server-Konfiguration ändern –
 dafür muss eure Team-Rolle also weiterhin die echte Discord-Berechtigung
 *Administrator* haben (oder ihr richtet das selbst als Admin ein).

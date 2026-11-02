@@ -112,7 +112,8 @@ function summarize(data) {
     return {
         schemaVersion: Number(data.meta?.schemaVersion) || 1,
         guilds: guilds.size,
-        panels: Object.keys(data.panels || {}).length,
+        // Gelöschte Panels, die nur noch für laufende Tickets aufbewahrt werden, zählen nicht mit.
+        panels: Object.values(data.panels || {}).filter(p => !p?.deletedAt).length,
         tickets: tickets.length,
         openTickets: tickets.filter(t => t.status === undefined || t.status === 'open').length,
         closedTickets: tickets.filter(t => t.status === 'closed').length,

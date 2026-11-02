@@ -121,6 +121,7 @@ aus dem Altbestand ohne gespeicherte Priorität gilt das Emoji im Kanalnamen als
 
 | Collection | Inhalt |
 |---|---|
+| `panels` | Ticket-Panels; `deletedAt` = mit `/delete-panel` gelöscht, wird nur noch für laufende Tickets aufbewahrt und mit dem letzten davon entfernt |
 | `tickets` | Tickets (neu: `priority`, `setup`, `archive`, `creationId`) |
 | `ticketCreations` | Write-Ahead-Datensätze der Erstellung (24 h aufbewahrt) |
 | `jobs` | lokale Queue (erledigt 1 h, fehlgeschlagen 7 Tage) |

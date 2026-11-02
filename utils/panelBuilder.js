@@ -308,6 +308,28 @@ function renderCategoryEditor(draft) {
     return { embeds: [embed], components: rows };
 }
 
+/** Anzeigename eines Panels: interner Name, sonst der Anfang des Panel-Texts. */
+function panelLabel(panel) {
+    const label = panel.name || panel.text?.replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 90);
+    return (label || 'Unbenanntes Panel').slice(0, 100);
+}
+
+/** Auswahlmenü mit den Panels eines Servers (für /edit-panel und /delete-panel). */
+function buildPanelSelect(panels, guild, { customId, placeholder }) {
+    const select = new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder(placeholder);
+    for (const panel of panels.slice(0, 25)) {
+        // Erwähnungen wie <#id> zeigt Discord in Auswahlmenüs nicht an – daher der Kanalname.
+        const channelName = panel.channelId ? guild.channels.cache.get(panel.channelId)?.name : null;
+        select.addOptions(
+            new StringSelectMenuOptionBuilder()
+                .setLabel(panelLabel(panel))
+                .setValue(panel.id)
+                .setDescription(`${panel.categories?.length || 0} Kategorie(n)${channelName ? ` · in #${channelName}` : ''}`.slice(0, 100))
+        );
+    }
+    return select;
+}
+
 function renderBuilder(draft) {
     if (draft.editingCategoryIndex !== null) {
         return renderCategoryEditor(draft);
@@ -458,4 +480,6 @@ module.exports = {
     buildFinalPanel,
     recordPublishedMessage,
     renderBuilder,
+    panelLabel,
+    buildPanelSelect,
 };

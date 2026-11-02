@@ -105,6 +105,9 @@ Hinweise:
   hat keinen Endpoint).
 - Offene Jobs aus `data/db.json` (Collection `jobs`) werden von der alten Version ignoriert; nach einem erneuten
   Update werden sie fortgesetzt.
+- Mit `/delete-panel` gelöschte Panels, aus denen noch Tickets laufen (Feld `deletedAt`), zeigt eine ältere Version
+  wieder in `/edit-panel` an – ihre Panel-Nachricht ist aber gelöscht. Nach einem erneuten Update sind sie wieder
+  ausgeblendet.
 - Beim Rollback auf den Stand `d17ad95` beachten: Dieser Stand enthält den Syntaxfehler in
   `events/interactionCreate.js:920` und startet nicht.
 

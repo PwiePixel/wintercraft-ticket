@@ -2,11 +2,10 @@ const {
     SlashCommandBuilder,
     PermissionFlagsBits,
     ActionRowBuilder,
-    StringSelectMenuBuilder,
-    StringSelectMenuOptionBuilder,
     MessageFlags,
 } = require('discord.js');
 const { getPanelsByGuild } = require('../../utils/store');
+const { buildPanelSelect } = require('../../utils/panelBuilder');
 const E = require('../../utils/embeds');
 
 module.exports = {
@@ -21,19 +20,7 @@ module.exports = {
             return interaction.reply(E.error('❌ Es gibt noch kein veröffentlichtes Ticket-Panel auf diesem Server. Nutze zuerst `/create-panel`.', true));
         }
 
-        const select = new StringSelectMenuBuilder()
-            .setCustomId('pb_editpanelpick')
-            .setPlaceholder('Panel zum Bearbeiten auswählen...');
-
-        panels.slice(0, 25).forEach((panel) => {
-            const label = panel.name || panel.text?.replace(/[#*_`]/g, '').slice(0, 90) || 'Unbenanntes Panel';
-            select.addOptions(
-                new StringSelectMenuOptionBuilder()
-                    .setLabel(label.slice(0, 100))
-                    .setValue(panel.id)
-                    .setDescription(`${panel.categories?.length || 0} Kategorie(n)${panel.channelId ? ` · in <#${panel.channelId}>` : ''}`.slice(0, 100))
-            );
-        });
+        const select = buildPanelSelect(panels, interaction.guild, { customId: 'pb_editpanelpick', placeholder: 'Panel zum Bearbeiten auswählen...' });
 
         await interaction.reply({
             embeds: [E.embed('🛠️ Welches Ticket-Panel möchtest du bearbeiten?', E.accentColor(interaction.guild.id))],

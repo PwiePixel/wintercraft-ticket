@@ -68,6 +68,7 @@ const {
     renderActivityModal: renderSetupActivityModal,
     renderFinal: renderSetupFinal,
 } = require('../utils/setupWizard');
+const { renderPanelDeleteConfirm, deletePublishedPanel } = require('../utils/panelDelete');
 const { applyBotPresence } = require('../utils/botPresence');
 const { isTeamMember, canArchiveTicket } = require('../utils/teamAccess');
 const { scheduleStaffRoleSync } = require('../utils/ticket');
@@ -394,6 +395,30 @@ async function handlePanelBuilder(interaction) {
     if (interaction.isButton() && cid.startsWith('pb_cancel_')) {
         deleteDraft(idFrom('pb_cancel_'));
         return interaction.update(finalize('❌ Panel-Erstellung abgebrochen.', E.COLORS.error));
+    }
+}
+
+/** /delete-panel: Panel auswählen → Rückfrage → löschen. */
+async function handlePanelDelete(interaction) {
+    const cid = interaction.customId;
+
+    if (interaction.isStringSelectMenu() && cid === 'pdel_pick') {
+        const panelId = interaction.values[0];
+        const panel = getPanel(panelId);
+        if (!panel || panel.guildId !== interaction.guild.id) {
+            return interaction.update(finalize('❌ Dieses Panel existiert nicht mehr.', E.COLORS.error));
+        }
+        return interaction.update(renderPanelDeleteConfirm(panelId, panel));
+    }
+
+    if (interaction.isButton() && cid.startsWith('pdel_confirm_')) {
+        await interaction.deferUpdate();
+        const result = await deletePublishedPanel(interaction.guild, cid.slice('pdel_confirm_'.length));
+        return interaction.editReply(finalize(result.text, result.ok ? E.COLORS.success : E.COLORS.warn));
+    }
+
+    if (interaction.isButton() && cid === 'pdel_cancel') {
+        return interaction.update(finalize('↩️ Abgebrochen – das Panel bleibt unverändert.', E.accentColor(interaction.guild.id)));
     }
 }
 
@@ -787,6 +812,15 @@ async function route(interaction, client) {
                 interaction, error, 'Panel-Builder',
                 '❌ Dieser Schritt im Panel-Builder konnte wegen einer Verbindungsstörung nicht verarbeitet werden. Starte ggf. mit `/create-panel` neu.'
             );
+        }
+        return;
+    }
+
+    if (interaction.customId?.startsWith('pdel_')) {
+        try {
+            await handlePanelDelete(interaction);
+        } catch (error) {
+            await reportInteractionError(interaction, error, 'Panel löschen');
         }
         return;
     }

@@ -30,7 +30,8 @@ function isTeamMember(guild, member) {
         return true;
     }
 
-    const panels = getPanelsByGuild(guild.id);
+    // Auch gelöschte Panels, solange noch Tickets daraus laufen – deren Team behält seine Rechte.
+    const panels = getPanelsByGuild(guild.id, { includeDeleted: true });
     for (const panel of panels) {
         for (const category of panel.categories || []) {
             if (hasAnyRole(member, category.roleIds)) {

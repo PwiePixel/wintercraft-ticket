@@ -559,14 +559,50 @@ function savePanel(panelId, data) {
     save();
 }
 
-function getPanel(panelId) {
-    return has(db.panels, panelId) ? db.panels[panelId] : null;
+/**
+ * Gelöschte Panels, die wegen noch laufender Tickets aufbewahrt werden (deletedAt),
+ * liefern getPanel/getPanelsByGuild nur mit { includeDeleted: true }.
+ */
+function getPanel(panelId, { includeDeleted = false } = {}) {
+    if (!has(db.panels, panelId)) return null;
+    const panel = db.panels[panelId];
+    return panel.deletedAt && !includeDeleted ? null : panel;
 }
 
-function getPanelsByGuild(guildId) {
+function getPanelsByGuild(guildId, { includeDeleted = false } = {}) {
     return Object.entries(db.panels)
-        .filter(([, p]) => p.guildId === guildId)
+        .filter(([, p]) => p.guildId === guildId && (includeDeleted || !p.deletedAt))
         .map(([id, p]) => ({ id, ...p }));
+}
+
+/** Tickets aus diesem Panel, die noch nicht archiviert sind. */
+function countPanelTickets(panelId) {
+    return Object.values(db.tickets).filter(t => t.panelId === panelId).length;
+}
+
+/**
+ * Löscht ein Panel. Laufen noch Tickets aus diesem Panel, bleibt es als gelöscht markiert
+ * gespeichert (die zuständigen Team-Rollen behalten so ihre Rechte in diesen Tickets) und
+ * wird mit dem letzten dieser Tickets endgültig entfernt.
+ *
+ * @returns {{ deleted: boolean, ticketsLeft: number }}
+ */
+function deletePanel(panelId) {
+    if (!has(db.panels, panelId)) return { deleted: false, ticketsLeft: 0 };
+    const ticketsLeft = countPanelTickets(panelId);
+    if (ticketsLeft === 0) {
+        delete db.panels[panelId];
+    } else {
+        db.panels[panelId] = { ...db.panels[panelId], deletedAt: db.panels[panelId].deletedAt || Date.now() };
+    }
+    save();
+    return { deleted: true, ticketsLeft };
+}
+
+/** Entfernt ein gelöschtes Panel endgültig, sobald kein Ticket mehr darauf verweist. */
+function purgeDeletedPanel(panelId) {
+    if (!panelId || !has(db.panels, panelId) || !db.panels[panelId].deletedAt) return;
+    if (countPanelTickets(panelId) === 0) delete db.panels[panelId];
 }
 
 // ---------------------------------------------------------------------------
@@ -574,14 +610,18 @@ function getPanelsByGuild(guildId) {
 // ---------------------------------------------------------------------------
 
 function saveTicket(channelId, data) {
+    const previousPanelId = has(db.tickets, channelId) ? db.tickets[channelId].panelId : null;
     db.tickets[channelId] = data;
+    if (previousPanelId !== data?.panelId) purgeDeletedPanel(previousPanelId);
     save();
 }
 
 /** Teil-Update eines Tickets (atomar im Speicher). */
 function updateTicket(channelId, patch) {
     if (!has(db.tickets, channelId)) return null;
+    const previousPanelId = db.tickets[channelId].panelId;
     db.tickets[channelId] = { ...db.tickets[channelId], ...patch };
+    if (previousPanelId !== db.tickets[channelId].panelId) purgeDeletedPanel(previousPanelId);
     save();
     return db.tickets[channelId];
 }
@@ -592,7 +632,9 @@ function getTicket(channelId) {
 
 function deleteTicket(channelId) {
     if (has(db.tickets, channelId)) {
+        const { panelId } = db.tickets[channelId];
         delete db.tickets[channelId];
+        purgeDeletedPanel(panelId);
         save();
     }
 }
@@ -908,6 +950,8 @@ module.exports = {
     savePanel,
     getPanel,
     getPanelsByGuild,
+    countPanelTickets,
+    deletePanel,
     saveTicket,
     updateTicket,
     getTicket,
