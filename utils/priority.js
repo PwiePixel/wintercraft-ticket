@@ -1,4 +1,5 @@
-const { COLORS } = require('./embeds');
+const { MessageFlags } = require('discord.js');
+const { COLORS, embed, error, info } = require('./embeds');
 const PRIORITIES = {
     low: { name: 'Niedrig', emoji: '🟢', color: COLORS.success },
     medium: { name: 'Mittel', emoji: '🟡', color: COLORS.warn },
@@ -27,56 +28,104 @@ function getPriorityFromName(name) {
     return null;
 }
 
+/** Aktuelle Stufe: Datenbank, bei Tickets aus dem Altbestand das Emoji im Kanalnamen. */
+function currentPriorityLevel(ticket, channel) {
+    if (ticket?.priority && PRIORITIES[ticket.priority]) return ticket.priority;
+    return getPriorityFromName(channel.name)?.level || null;
+}
+
 /**
- * Setzt die Priorität eines Tickets.
+ * Speichert die Priorität sofort in der Datenbank (maßgeblich für Log-Embed und Transkript).
  *
- * Die Priorität wird sofort in der Datenbank gespeichert (maßgeblich für Log-Embed
- * und Transkript). Das Emoji-Präfix im Kanalnamen wird über einen Job gesetzt:
- * Discord erlaubt nur ca. 2 Umbenennungen pro 10 Minuten und Kanal – statt wie
- * bisher bis zu 10 Minuten blockierend zu warten, wird die Umbenennung
- * zeitversetzt nachgeholt (mehrere schnelle Änderungen → nur die letzte zählt).
+ * Läuft bewusst synchron (ohne await): Wählen zwei Teammitglieder gleichzeitig dieselbe Stufe,
+ * erkennt die zweite Auswahl zuverlässig, dass sich nichts geändert hat.
  *
- * @returns {Promise<null | { level, name, emoji, color, renameDelayedMs: number }>}
+ * @returns {null | { level, name, emoji, color, changed: boolean }}
  */
-async function applyTicketPriority(channel, level) {
+function setTicketPriority(channel, level) {
     const priority = PRIORITIES[level];
     if (!priority) return null;
 
-    // Späte Requires: vermeiden zirkuläre Abhängigkeiten beim Laden.
+    // Spätes Require: vermeidet zirkuläre Abhängigkeiten beim Laden.
     const { getTicket, updateTicket } = require('./store');
+    const ticket = getTicket(channel.id);
+    const changed = currentPriorityLevel(ticket, channel) !== level;
+    if (ticket && ticket.priority !== level) {
+        updateTicket(channel.id, { priority: level, priorityUpdatedAt: Date.now() });
+    }
+    return { level, ...priority, changed };
+}
+
+/**
+ * Passt das Emoji im Kanalnamen an die gespeicherte Priorität an. Discord erlaubt nur ca.
+ * 2 Umbenennungen pro 10 Minuten und Kanal – statt blockierend zu warten, wird die Umbenennung
+ * über einen Job zeitversetzt nachgeholt (mehrere schnelle Änderungen → nur die letzte zählt).
+ *
+ * @returns {Promise<number>} Millisekunden, bis der Kanalname angepasst werden kann
+ *   (0 = sofort oder keine Umbenennung nötig)
+ */
+async function scheduleTicketRename(channel, level) {
+    const { getTicket } = require('./store');
     const services = require('../core/services');
     const { renameGuard } = require('../rest/renameGuard');
 
-    const ticket = getTicket(channel.id);
+    // Steht das Emoji schon im Namen, muss nichts umbenannt werden (der Job prüft das ebenfalls).
+    const renameNeeded = getPriorityFromName(channel.name)?.level !== level;
+    const waitMs = renameGuard.waitMs(channel.id);
     const queue = services.get('queue', { optional: true });
-    if (ticket && queue) {
-        updateTicket(channel.id, { priority: level, priorityUpdatedAt: Date.now() });
-        const renameDelayedMs = renameGuard.waitMs(channel.id);
+    if (getTicket(channel.id) && queue) {
         await queue.enqueue('ticket.rename', { channelId: channel.id, guildId: channel.guild.id }, {
             key: `ticket-rename:${channel.id}`,
-            delayMs: renameDelayedMs,
+            delayMs: waitMs,
             // Läuft gerade eine Umbenennung mit älterem Stand, wird genau einmal nachgezogen.
             rerunIfRunning: true,
         });
-        return { level, ...priority, renameDelayedMs };
+        return renameNeeded ? waitMs : 0;
     }
 
     // Fallback (kein Ticket-Datensatz/keine Queue): bisheriges Verhalten, aber ohne blockierendes Warten.
-    const base = stripPriorityPrefix(channel.name);
-    const newName = `${priority.emoji} ${base}`.slice(0, 100);
-    if (renameGuard.waitMs(channel.id) === 0) {
+    if (renameNeeded && waitMs === 0) {
+        const newName = `${PRIORITIES[level].emoji} ${stripPriorityPrefix(channel.name)}`.slice(0, 100);
         await channel.setName(newName).then(() => renameGuard.record(channel.id)).catch(err =>
             console.error('Ticket konnte nicht umbenannt werden:', err.message)
         );
     }
-    return { level, ...priority, renameDelayedMs: 0 };
+    return 0;
 }
 
-/** Hinweis für Antworten, wenn die Umbenennung wegen Discords Limit verzögert erfolgt. */
+/** Hinweis, wenn die Umbenennung wegen Discords Limit verzögert erfolgt ('' = kein Hinweis). */
 function renameDelayNote(priority) {
     if (!priority?.renameDelayedMs) return '';
     const at = Math.floor((Date.now() + priority.renameDelayedMs) / 1000);
-    return `\n-# Der Kanalname wird <t:${at}:R> angepasst (Discord erlaubt nur 2 Umbenennungen pro 10 Minuten).`;
+    return `⏳ Der Kanalname wird <t:${at}:R> angepasst – Discord erlaubt nur 2 Umbenennungen pro 10 Minuten. Die Priorität selbst ist bereits gespeichert.`;
+}
+
+/**
+ * Prioritätsänderung über /priority oder das Auswahlmenü im Ticket (Rechte sind bereits geprüft).
+ *
+ * Im Ticket erscheint nur die Änderung selbst. Nur wer die Priorität setzt, sieht
+ *  - den Hinweis, dass Discords Umbenennungslimit den Kanalnamen verzögert,
+ *  - dass die gewählte Stufe schon gesetzt war (z. B. zwei gleichzeitige Klicks) – ohne neue Nachricht im Ticket.
+ */
+async function respondToPriorityChange(interaction, level) {
+    const priority = setTicketPriority(interaction.channel, level);
+    if (!priority) return interaction.reply(error('❌ Ungültige Priorität.', true));
+
+    await interaction.deferReply(priority.changed ? {} : { flags: [MessageFlags.Ephemeral] });
+    priority.renameDelayedMs = await scheduleTicketRename(interaction.channel, level);
+    const note = renameDelayNote(priority);
+
+    if (!priority.changed) {
+        return interaction.editReply({ embeds: [embed(`${priority.emoji} Die Priorität ist bereits **${priority.name}**.${note ? `\n${note}` : ''}`, priority.color)] });
+    }
+
+    await interaction.editReply({ embeds: [embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.`, priority.color)] });
+    if (note) {
+        // Erst nach dem Bearbeiten der Antwort senden – sonst würde Discord die Lade-Nachricht ersetzen statt eine private Nachricht zu schicken.
+        await interaction.followUp(info(note, interaction.guildId, true)).catch(err =>
+            console.warn('Hinweis zur Umbenennung konnte nicht gesendet werden:', err.message)
+        );
+    }
 }
 
 module.exports = {
@@ -84,6 +133,9 @@ module.exports = {
     ORDER,
     stripPriorityPrefix,
     getPriorityFromName,
-    applyTicketPriority,
+    currentPriorityLevel,
+    setTicketPriority,
+    scheduleTicketRename,
     renameDelayNote,
+    respondToPriorityChange,
 };

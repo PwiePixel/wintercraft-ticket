@@ -20,7 +20,7 @@ const {
     updateSettings, getPanel, getTicket, getTempVoice, saveTempVoice,
     getDepartment, deleteDepartment, getBotStatus, setBotStatus,
 } = require('../utils/store');
-const { PRIORITIES, applyTicketPriority, renameDelayNote } = require('../utils/priority');
+const { PRIORITIES, respondToPriorityChange } = require('../utils/priority');
 const { renameGuard } = require('../rest/renameGuard');
 const services = require('../core/services');
 const {
@@ -1015,12 +1015,7 @@ async function route(interaction, client) {
         }
 
         try {
-            await interaction.deferReply();
-            const priority = await applyTicketPriority(interaction.channel, level);
-
-            await interaction.editReply({
-                embeds: [E.embed(`${priority.emoji} Priorität wurde von <@${interaction.user.id}> auf **${priority.name}** gesetzt.${renameDelayNote(priority)}`, priority.color)],
-            });
+            await respondToPriorityChange(interaction, level);
         } catch (error) {
             await reportInteractionError(interaction, error, 'Ticket-Priorität');
         }

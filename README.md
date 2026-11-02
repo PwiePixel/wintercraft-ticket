@@ -156,7 +156,12 @@ Für **@everyone** ist der Kanal unsichtbar.
 - **Prioritäten-System**: Team-Mitglieder setzen im Ticket per Auswahlmenü oder
   mit `/priority` die Dringlichkeit – 🟢 Niedrig, 🟡 Mittel, 🟠 Hoch, 🔴 Dringend.
   Die Priorität erscheint als Emoji-Präfix im Kanalnamen (bleibt nach Neustart
-  erhalten) und wird im Ticket als farbiges Embed angekündigt. Beim Archivieren
+  erhalten) und wird im Ticket als farbiges Embed angekündigt. Muss das
+  Umbenennen wegen Discords Limit (2 Umbenennungen pro 10 Minuten) warten, sieht
+  den Hinweis darauf nur das Teammitglied, das die Priorität gesetzt hat – im
+  Ticket steht nur die Änderung selbst. Wird eine Stufe gewählt, die schon
+  gesetzt ist (z. B. zwei gleichzeitige Klicks), gibt es ebenfalls nur eine
+  private Info statt einer weiteren Nachricht im Ticket. Beim Archivieren
   taucht sie sowohl im **Ticket-Log-Embed** als eigenes Feld als auch als
   **farbiger Badge im HTML-Transkript** auf.
 

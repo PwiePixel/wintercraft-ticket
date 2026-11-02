@@ -12,6 +12,7 @@ const store = require('../utils/store');
 const { generateTranscript } = require('../utils/transcript');
 const { sweepAutoArchive, JOB_ARCHIVE, runRenameJob, onArchiveFailed, MAX_AUTO_ARCHIVE_FAILURES } = require('../utils/ticket');
 const { ticketLocks } = require('../tickets/locks');
+const { renameGuard } = require('../rest/renameGuard');
 const services = require('../core/services');
 
 describe('Ticket-Lebenszyklus unter Mehrfachklicks', () => {
@@ -114,6 +115,61 @@ describe('Ticket-Lebenszyklus unter Mehrfachklicks', () => {
         await h.waitFor(() => h.guild.channels.cache.get(channelId)?.name?.startsWith('🔴'), { timeoutMs: 8000 });
         const renames = h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${channelId}` && r.body?.name);
         assert.ok(renames.length <= 3, `höchstens 3 Umbenennungen statt 4 (waren ${renames.length})`);
+    });
+
+    test('Priorität: Hinweis auf das Umbenennungslimit sieht nur, wer die Priorität setzt', async () => {
+        const { channelId } = await openTicket();
+        renameGuard.record(channelId);
+        renameGuard.record(channelId); // 2 Umbenennungen im Fenster → Limit ausgeschöpft
+
+        const payload = fx.commandInteraction({ name: 'priority', options: [{ type: 3, name: 'stufe', value: 'urgent' }], user: staff, channelId, roles: [fx.IDS.staffRole] });
+        const res = await h.postInteraction(payload);
+        assert.equal(res.json.type, 5);
+        assert.ok(!(res.json.data?.flags & 64), 'Änderung steht öffentlich im Ticket');
+        await h.waitFor(() => h.api.followUps.some(f => f.token === payload.token));
+
+        const announcement = h.api.webhookEdits.find(e => e.token === payload.token).body.embeds[0].description;
+        assert.equal(announcement, `🔴 Priorität wurde von <@${staff.id}> auf **Dringend** gesetzt.`);
+        const notes = h.api.followUps.filter(f => f.token === payload.token);
+        assert.equal(notes.length, 1);
+        assert.equal(notes[0].body.flags & 64, 64, 'Hinweis ist nur für den Moderator sichtbar');
+        assert.match(notes[0].body.embeds[0].description, /Kanalname wird <t:\d+:R> angepasst – Discord erlaubt nur 2 Umbenennungen pro 10 Minuten/);
+        assert.equal(store.getTicket(channelId).priority, 'urgent', 'Priorität sofort gespeichert');
+
+        // Nach Ablauf des Fensters zieht der Job den Kanalnamen nach.
+        await h.idle();
+        assert.ok(h.guild.channels.cache.get(channelId).name.startsWith('🔴'));
+    });
+
+    test('Priorität: zwei gleichzeitige Klicks auf dieselbe Stufe → nur eine Nachricht im Ticket', async () => {
+        const { channelId } = await openTicket();
+        const clicks = [staff, staff2].map(user => fx.selectInteraction({ customId: 'ticket_priority', values: ['high'], user, channelId, roles: [fx.IDS.staffRole] }));
+        const responses = await Promise.all(clicks.map(click => h.postInteraction(click)));
+        await h.idle();
+
+        assert.deepEqual(responses.map(r => r.json.type), [5, 5]);
+        assert.equal(responses.filter(r => r.json.data?.flags & 64).length, 1, 'zweite Antwort nur für den Klickenden');
+        const texts = h.api.webhookEdits.filter(e => clicks.some(c => c.token === e.token)).map(e => e.body.embeds[0].description);
+        assert.equal(texts.filter(t => /Priorität wurde von/.test(t)).length, 1, 'eine Ankündigung im Ticket');
+        assert.equal(texts.filter(t => t === '🟠 Die Priorität ist bereits **Hoch**.').length, 1);
+        assert.equal(store.getTicket(channelId).priority, 'high');
+        const renames = h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${channelId}` && r.body?.name);
+        assert.equal(renames.length, 1, 'nur eine Umbenennung');
+    });
+
+    test('Priorität: Ticket aus dem Altbestand (Stufe nur im Kanalnamen) → gleiche Stufe wird nicht erneut angekündigt', async () => {
+        const { channelId } = await openTicket();
+        const channel = h.guild.channels.cache.get(channelId);
+        channel.name = `🟡-${channel.name}`;
+        assert.equal(store.getTicket(channelId).priority ?? null, null);
+
+        const click = fx.selectInteraction({ customId: 'ticket_priority', values: ['medium'], user: staff, channelId, roles: [fx.IDS.staffRole] });
+        const res = await h.postInteraction(click);
+        await h.idle();
+        assert.equal(res.json.data?.flags & 64, 64);
+        assert.equal(h.api.webhookEdits.find(e => e.token === click.token).body.embeds[0].description, '🟡 Die Priorität ist bereits **Mittel**.');
+        assert.equal(store.getTicket(channelId).priority, 'medium', 'Stufe wird in die Datenbank übernommen');
+        assert.equal(h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${channelId}` && r.body?.name).length, 0, 'keine Umbenennung');
     });
 
     test('Umbenennung: von Discord normalisierter Name gilt als aktuell → kein erneuter Rename', async () => {

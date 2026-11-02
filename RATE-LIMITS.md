@@ -29,7 +29,7 @@ und Kanal; @discordjs/rest führt dafür eine eigene Sublimit-Queue). Der Bot z�
 
 - antwortet bei TempVoice sofort mit „nächste Umbenennung möglich in …“,
 - setzt bei Ticket-Prioritäten den Wert **sofort in der Datenbank** (Log-Embed und Transkript nutzen ihn) und
-  holt das Emoji im Kanalnamen per Job nach,
+  holt das Emoji im Kanalnamen per Job nach (den Hinweis auf die Verzögerung sieht nur, wer die Priorität setzt),
 - benennt nur um, wenn sich das Prioritäts-Präfix tatsächlich ändert. Discord normalisiert Kanalnamen
   (Leerzeichen → `-`); ein reiner Textvergleich hätte sonst bei jedem Lauf eine der zwei Umbenennungen verbraucht.
 
