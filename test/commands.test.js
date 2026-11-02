@@ -94,6 +94,78 @@ describe('Slash-Commands, Buttons, Select-Menüs und Modals (über HTTP)', () =>
         assert.ok(panel.messageId, 'Panel-Nachricht gesendet');
     });
 
+    test('/edit-panel: Panel-Text ändern → bestehende Panel-Nachricht wird aktualisiert', async () => {
+        const panelId = h.createPanel();
+        const published = h.api.message(fx.IDS.panelChannel, { components: [], flags: 1 << 15 });
+        store.savePanel(panelId, { ...store.getPanel(panelId), messageId: published.id });
+
+        const open = await h.postInteraction(fx.commandInteraction({ name: 'edit-panel', user: admin, ...asAdmin }));
+        assert.equal(open.json.type, 4);
+        const picked = await h.postInteraction(fx.selectInteraction({ customId: 'pb_editpanelpick', values: [panelId], user: admin, ...asAdmin }));
+        assert.equal(picked.json.type, 7);
+        assert.ok(picked.json.data.components.flatMap(r => r.components).some(c => c.custom_id === `pb_edittext_${panelId}`), 'Button „Panel-Text“');
+        assert.ok(picked.json.data.components.every(r => r.components.length <= 5), 'höchstens 5 Elemente pro Zeile');
+
+        // Formular ist mit dem bisherigen Text und Namen vorausgefüllt
+        const modal = await h.postInteraction(fx.buttonInteraction({ customId: `pb_edittext_${panelId}`, user: admin, ...asAdmin }));
+        assert.equal(modal.json.type, 9, 'Modal');
+        assert.equal(modal.json.data.custom_id, `pb_textmodal_${panelId}`);
+        const inputs = Object.fromEntries(modal.json.data.components.map(r => [r.components[0].custom_id, r.components[0]]));
+        assert.equal(inputs.panel_text.value, '# Support');
+        assert.equal(inputs.panel_text.max_length, 3500);
+        assert.equal(inputs.panel_name.value, 'Test-Panel');
+
+        // Fremde Person darf den Text nicht ändern
+        const intruder = await h.postInteraction(fx.modalInteraction({ customId: `pb_textmodal_${panelId}`, fields: { panel_text: 'Gekapert', panel_name: '' }, user: fx.userPayload(fx.snowflake()), ...asAdmin }));
+        assert.match(intruder.json.data.embeds[0].description, /gehört einer anderen Person/);
+
+        // Leerer Text wird abgelehnt, der bisherige bleibt
+        const empty = await h.postInteraction(fx.modalInteraction({ customId: `pb_textmodal_${panelId}`, fields: { panel_text: '   ', panel_name: '' }, user: admin, ...asAdmin }));
+        assert.equal(empty.json.type, 4);
+        assert.match(empty.json.data.embeds[0].description, /darf nicht leer sein/);
+
+        const edited = await h.postInteraction(fx.modalInteraction({
+            customId: `pb_textmodal_${panelId}`,
+            fields: { panel_text: '# 🎫 Neuer Support\nSchreib uns!', panel_name: '' },
+            user: admin, ...asAdmin,
+        }));
+        assert.equal(edited.json.type, 7, 'Builder zeigt den neuen Text');
+        assert.match(edited.json.data.embeds[0].description, /Neuer Support/);
+        assert.equal(store.getPanel(panelId).text, '# Support', 'erst beim Aktualisieren gespeichert');
+
+        const panelPosts = () => h.api.requests.filter(r => r.method === 'POST' && r.path === `/channels/${fx.IDS.panelChannel}/messages`).length;
+        const postsBefore = panelPosts();
+        const publishPayload = fx.buttonInteraction({ customId: `pb_publish_${panelId}`, user: admin, ...asAdmin });
+        const publish = await h.postInteraction(publishPayload);
+        assert.equal(publish.json.type, 6);
+        await h.idle();
+
+        const panel = store.getPanel(panelId);
+        assert.equal(panel.text, '# 🎫 Neuer Support\nSchreib uns!');
+        assert.equal(panel.name, null, 'geleerter Name wird entfernt');
+        assert.equal(panel.messageId, published.id, 'dieselbe Panel-Nachricht');
+        assert.equal(panel.categories.length, 1, 'Kategorien unverändert');
+        const edits = h.api.requests.filter(r => r.method === 'PATCH' && r.path === `/channels/${fx.IDS.panelChannel}/messages/${published.id}`);
+        assert.equal(edits.length, 1, 'bestehende Nachricht bearbeitet');
+        assert.match(JSON.stringify(edits[0].body.components), /Neuer Support/);
+        assert.equal(panelPosts(), postsBefore, 'keine neue Panel-Nachricht');
+        assert.match(h.api.webhookEdits.find(e => e.token === publishPayload.token).body.embeds[0].description, /wurde aktualisiert/);
+    });
+
+    test('Panel-Text: längere Texte aus dem Altbestand werden im Formular nicht abgeschnitten', async () => {
+        const panelId = h.createPanel();
+        const longText = `# Alt\n${'x'.repeat(3795)}`;
+        store.savePanel(panelId, { ...store.getPanel(panelId), text: longText, name: null });
+
+        await h.postInteraction(fx.selectInteraction({ customId: 'pb_editpanelpick', values: [panelId], user: admin, ...asAdmin }));
+        const modal = await h.postInteraction(fx.buttonInteraction({ customId: `pb_edittext_${panelId}`, user: admin, ...asAdmin }));
+        assert.equal(modal.json.type, 9);
+        const [textInput, nameInput] = modal.json.data.components.map(r => r.components[0]);
+        assert.equal(textInput.value, longText);
+        assert.equal(textInput.max_length, longText.length);
+        assert.equal(nameInput.value, undefined, 'ohne Namen kein vorausgefüllter Wert');
+    });
+
     test('/config view und /lookup (nicht konfiguriert)', async () => {
         const view = await h.postInteraction(fx.commandInteraction({ name: 'config', options: [{ type: 1, name: 'view', options: [] }], user: admin, ...asAdmin }));
         assert.equal(view.json.type, 4);

@@ -25,10 +25,13 @@ const { renameGuard } = require('../rest/renameGuard');
 const services = require('../core/services');
 const {
     MAX_QUESTIONS,
+    MAX_PANEL_TEXT,
+    MAX_PANEL_NAME,
     createDraft,
     loadPanelIntoDraft,
     getDraft,
     deleteDraft,
+    updatePanelText,
     addCategory,
     removeLastCategory,
     assignPendingCategoryRoles,
@@ -120,6 +123,36 @@ async function handlePanelBuilder(interaction) {
         }
         loadPanelIntoDraft(panelId, panel, { ownerId: interaction.user.id });
         return interaction.update(renderBuilder(getDraft(panelId)));
+    }
+
+    if (interaction.isButton() && cid.startsWith('pb_edittext_')) {
+        const draft = getDraft(idFrom('pb_edittext_'));
+        if (!draft) return interaction.reply(DRAFT_EXPIRED);
+
+        // Längere Texte aus dem Altbestand nicht abschneiden (Discord erlaubt höchstens 4000 Zeichen)
+        const maxText = Math.min(4000, Math.max(MAX_PANEL_TEXT, draft.text.length));
+        const textInput = new TextInputBuilder().setCustomId('panel_text').setLabel('Panel-Text (# = Überschrift)').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(maxText);
+        if (draft.text) textInput.setValue(draft.text.slice(0, maxText));
+        const nameInput = new TextInputBuilder().setCustomId('panel_name').setLabel('Interner Name (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(MAX_PANEL_NAME);
+        if (draft.name) nameInput.setValue(draft.name.slice(0, MAX_PANEL_NAME));
+
+        const modal = new ModalBuilder().setCustomId(`pb_textmodal_${draft.id}`).setTitle('Panel-Text bearbeiten');
+        modal.addComponents(
+            new ActionRowBuilder().addComponents(textInput),
+            new ActionRowBuilder().addComponents(nameInput)
+        );
+        return interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && cid.startsWith('pb_textmodal_')) {
+        const draft = getDraft(idFrom('pb_textmodal_'));
+        if (!draft) return interaction.reply(DRAFT_EXPIRED);
+        const ok = updatePanelText(draft, {
+            text: interaction.fields.getTextInputValue('panel_text'),
+            name: interaction.fields.getTextInputValue('panel_name'),
+        });
+        if (!ok) return interaction.reply(E.error('❌ Der Panel-Text darf nicht leer sein.', true));
+        return interaction.update(renderBuilder(draft));
     }
 
     if (interaction.isButton() && cid.startsWith('pb_addcat_')) {

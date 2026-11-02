@@ -358,10 +358,22 @@ class MockDiscordApi {
                 return ok(200, all.slice(start, start + limit));
             }
         }
-        if ((m = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(pathname)) && method === 'DELETE') {
+        if ((m = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(pathname))) {
             const list = this.messages.get(m[1]) || [];
-            this.messages.set(m[1], list.filter(msg => msg.id !== m[2]));
-            return ok(204);
+            if (method === 'DELETE') {
+                this.messages.set(m[1], list.filter(msg => msg.id !== m[2]));
+                return ok(204);
+            }
+            const existing = list.find(msg => msg.id === m[2]);
+            if (!existing) return ok(404, { message: 'Unknown Message', code: 10008 });
+            if (method === 'GET') return ok(200, existing);
+            if (method === 'PATCH') {
+                for (const field of ['content', 'embeds', 'components', 'flags']) {
+                    if (body && field in body) existing[field] = body[field];
+                }
+                existing.edited_timestamp = new Date().toISOString();
+                return ok(200, existing);
+            }
         }
         if ((m = /^\/channels\/(\d+)\/threads$/.exec(pathname)) && method === 'POST') {
             const parent = this.channels.get(m[1]);
