@@ -148,6 +148,7 @@ if (config.interactions.httpEnabled) {
 
 const server = startTranscriptServer(client, {
     routers,
+    host: config.web.host,
     trustProxy: config.web.trustProxy,
     tls: config.web.tlsCertFile ? { certFile: config.web.tlsCertFile, keyFile: config.web.tlsKeyFile } : null,
 });

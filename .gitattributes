@@ -1,0 +1,2 @@
+# Shell-Scripte immer mit Linux-Zeilenenden (sonst startet bash sie nicht)
+*.sh text eol=lf

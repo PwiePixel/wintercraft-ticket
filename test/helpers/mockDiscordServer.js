@@ -18,6 +18,7 @@ function parseArgs(argv) {
         if (argv[i] === '--latency') args.latency = Number(argv[++i]);
         else if (argv[i] === '--jitter') args.jitter = Number(argv[++i]);
         else if (argv[i] === '--limit') args.limits.push(argv[++i]);
+        else if (argv[i] === '--valid-token') args.validToken = argv[++i];
     }
     return args;
 }
@@ -25,6 +26,7 @@ function parseArgs(argv) {
 (async () => {
     const args = parseArgs(process.argv.slice(2));
     const api = new MockDiscordApi({ latencyMs: args.latency, jitterMs: args.jitter });
+    if (args.validToken) api.validToken = args.validToken;
     for (const spec of args.limits) {
         const [key, rule] = spec.split('=');
         const [limit, windowMs] = rule.split('/').map(Number);

@@ -119,6 +119,8 @@ function loadConfig(env = process.env) {
 
         web: {
             port,
+            // Bind-Adresse; leer = alle Schnittstellen (bisheriges Verhalten). Mit Reverse-Proxy: 127.0.0.1
+            host: str(env.WEB_HOST) || undefined,
             publicUrl,
             tlsCertFile,
             tlsKeyFile,

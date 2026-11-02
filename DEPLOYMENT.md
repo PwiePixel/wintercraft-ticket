@@ -20,7 +20,79 @@
 | General Information → Interactions Endpoint URL | optional `https://<domain>/interactions` (siehe INTERACTIONS.md) |
 | Bot-Berechtigungen im Server | Kanäle verwalten, Rollen verwalten (für Overwrites), Nachrichten verwalten, Nachrichten senden, Einbettungen, Dateien anhängen, Nachrichtenverlauf lesen, private Threads erstellen, Mitglieder verschieben, Mitglieder bannen/kicken/timeouten (Moderation) |
 
-## Installation
+## Automatische Installation (empfohlen)
+
+Das Repository ist privat. Der Server holt den Code über einen **Deploy-Key**: ein SSH-Schlüssel, der nur für
+dieses Repository gilt, nur lesen darf und nicht abläuft.
+
+```bash
+sudo mkdir -p -m 700 /root/.ssh && sudo ssh-keygen -q -t ed25519 -N "" -C wintercraft-server -f /root/.ssh/wintercraft_deploy && sudo cat /root/.ssh/wintercraft_deploy.pub
+```
+
+Die ausgegebene Zeile unter <https://github.com/PwiePixel/wintercraft-ticket/settings/keys/new> eintragen
+(„Allow write access“ nicht anhaken), dann:
+
+```bash
+sudo env GIT_SSH_COMMAND="ssh -i /root/.ssh/wintercraft_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git clone git@github.com:PwiePixel/wintercraft-ticket.git /opt/wintercraft-ticket
+```
+
+```bash
+sudo bash /opt/wintercraft-ticket/install.sh
+```
+
+Alternativ nur `install.sh` auf den Server laden (GitHub → Datei → „Download raw file“) und `sudo bash install.sh`
+starten: Ist das Repository nicht öffentlich erreichbar, erzeugt der Installer den Deploy-Key selbst, zeigt ihn mit
+Anleitung an und wartet, bis er eingetragen ist. GitHubs SSH-Serverschlüssel holt er über die offizielle API
+(<https://api.github.com/meta>, per HTTPS geprüft) – Verbindungen zu einem falschen Server werden abgelehnt.
+Bestehende Installationen werden für Updates automatisch auf den Deploy-Key umgestellt.
+
+Ablauf (`install.sh`, sieben Schritte, jederzeit gefahrlos wiederholbar):
+
+| Schritt | Was passiert |
+|---|---|
+| 1 Systempakete | git, curl und Node.js 22 LTS (offizielles NodeSource-Paketarchiv) – nur, was fehlt |
+| 2 Programmcode | `git clone` nach `/opt/wintercraft-ticket` bzw. Aktualisierung (nur Fast-Forward; von Hand geänderte Dateien werden vorher per `git stash` gesichert). Eine alte Installation ohne git wird nach `/opt/wintercraft-ticket.alt-<datum>` verschoben und übernommen. |
+| 3 Abhängigkeiten | `npm ci --omit=dev`, Syntaxprüfung, Dienstbenutzer `wintercraft` ohne Login |
+| 4 Alte Daten | alte Installation, data-Ordner oder `db.json` übernehmen (Suche auf dem Server mit `s`); eine vorhandene Datenbank wird nur nach Rückfrage ersetzt und vorher gesichert |
+| 5 Einstellungen | `.env` aus `.env.example`: Bot-Token (bei Discord geprüft, inkl. Hinweis auf fehlende Intents), Application-ID, Domain bzw. IP, Client-Secret; `SESSION_SECRET`/`METRICS_TOKEN` werden zufällig erzeugt; Werte einer alten `.env` werden übernommen; Rechte 600 |
+| 6 HTTPS | wahlweise **Cloudflare Tunnel** (siehe unten) oder **Caddy** mit automatischen Let's-Encrypt-Zertifikaten (belegte Ports 80/443, z. B. durch nginx, werden erkannt); der Bot lauscht dann nur noch lokal (`WEB_HOST=127.0.0.1`) |
+| 7 Autostart | systemd-Dienst (Vorlage `deploy/systemd`), andere laufende Kopien des Bots werden erkannt und auf Wunsch beendet (PM2, systemd, Einzelprozess), Start und Bereitschaftsprüfung (`/readyz`) |
+
+Am Ende zeigt das Script, was im Discord Developer Portal noch einzutragen ist (OAuth2-Redirect, ggf.
+Interactions Endpoint URL) und einen Einladungslink mit genau den benötigten Rechten (ohne Administrator).
+Tokens und Secrets werden nie angezeigt (Eingaben bleiben unsichtbar, Werte nie als Programmargument).
+
+| Befehl | Zweck |
+|---|---|
+| `sudo bash /opt/wintercraft-ticket/install.sh --update` | aktualisieren (Backup der Datenbank, Code, Abhängigkeiten, Neustart) – ohne Fragen |
+| `sudo bash /opt/wintercraft-ticket/install.sh --reconfigure` | Token, Domain usw. neu abfragen |
+| `sudo bash install.sh --dry-run` | Probelauf: zeigt nur, was passieren würde |
+| `sudo bash install.sh --import /pfad/zur/alten/installation` | Altdaten direkt angeben |
+| `bash install.sh --help` | alle Optionen |
+
+Ohne Rückfragen (z. B. für Automatisierung): `--non-interactive` mit `WCT_TOKEN`, `WCT_DOMAIN`,
+`WCT_HTTPS=cloudflare|caddy|none`, `WCT_CLIENT_SECRET`, `WCT_IMPORT`, `WCT_IMPORT_OVERWRITE=1`, `WCT_STOP_OLD=1`,
+`WCT_CF_OVERWRITE_DNS=1` (siehe `--help`).
+
+### Cloudflare Tunnel
+
+Liegt die Domain bei Cloudflare, ist der Tunnel der einfachste und sicherste Weg: Der Server braucht **keinen offenen
+Port**, Cloudflare liefert HTTPS, und der Bot ist nur lokal erreichbar. Der Installer (Auswahl „1“ bzw.
+`WCT_HTTPS=cloudflare`) erledigt alles mit dem offiziellen Werkzeug `cloudflared`:
+
+| Schritt | Was passiert |
+|---|---|
+| Installation | `cloudflared` aus dem offiziellen Cloudflare-Paketarchiv (Ausweichweg: offizielles Paket aus den GitHub-Releases) |
+| Anmeldung | einmalig `cloudflared tunnel login`: Link im Browser öffnen (auch am PC/Handy), Domain wählen, „Authorize“ – gespeichert in `/root/.cloudflared/cert.pem` |
+| Tunnel | `wintercraft-ticket-<servername>` wird angelegt bzw. wiederverwendet; fehlende Zugangsdaten werden nachgeladen (`/etc/cloudflared/wintercraft-ticket.json`, Rechte 600) |
+| Weiterleitung | `/etc/cloudflared/wintercraft-ticket.yml`: Domain → `http://127.0.0.1:<port>`; `/metrics` und `/status` liefert der Tunnel nicht aus (404) |
+| DNS | `cloudflared tunnel route dns`: CNAME der Domain auf den Tunnel. Gibt es schon einen Eintrag (z. B. eine IP-Adresse), wird er nur nach Rückfrage ersetzt (ohne Rückfragen nur mit `WCT_CF_OVERWRITE_DNS=1`) |
+| Dienst | eigener systemd-Dienst `wintercraft-tunnel` (startet nach Neustarts automatisch); eine vorhandene eigene cloudflared-Einrichtung (`/etc/cloudflared/config.yml`, Dienst `cloudflared`) bleibt unberührt |
+| Aufräumen | ältere, nicht verbundene Tunnel dieses Bots werden angezeigt und nur nach Rückfrage gelöscht |
+
+Am Ende prüft der Installer, ob `https://<domain>/healthz` von außen erreichbar ist. Logs: `journalctl -u wintercraft-tunnel -f`.
+
+## Manuelle Installation
 
 ```bash
 sudo useradd --system --home /opt/wintercraft-ticket --shell /usr/sbin/nologin wintercraft
