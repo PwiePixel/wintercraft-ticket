@@ -346,6 +346,14 @@ class MockDiscordApi {
             }
         }
         if ((m = /^\/channels\/(\d+)\/permissions\/(\d+)$/.exec(pathname))) {
+            // Wie Discord: Überschreibungen am Kanal merken (PUT ersetzt, DELETE entfernt).
+            const channel = this.channels.get(m[1]);
+            if (channel) {
+                const others = (channel.permission_overwrites || []).filter(o => o.id !== m[2]);
+                channel.permission_overwrites = method === 'PUT'
+                    ? [...others, { id: m[2], type: body?.type ?? 0, allow: String(body?.allow ?? '0'), deny: String(body?.deny ?? '0') }]
+                    : others;
+            }
             return ok(204);
         }
         if ((m = /^\/channels\/(\d+)\/messages$/.exec(pathname))) {

@@ -364,7 +364,9 @@ Spieler-Zuordnung) abzufragen.
 Wer den konfigurierten „Join to Create“-Sprachkanal betritt (`/config
 tempvoice-channel`), bekommt automatisch einen eigenen Sprachkanal in
 derselben Kategorie – inklusive Steuerungspanel im Text-Chat des Kanals.
-Ist der Kanal leer, wird er automatisch wieder gelöscht.
+Das Panel zeigt den **aktuellen Besitzer**, ob der Kanal **gesperrt** ist und
+das **User-Limit** und wird bei jeder Änderung aktualisiert. Ist der Kanal
+leer, wird er automatisch wieder gelöscht.
 
 Neue TempVoice-Kanäle sind standardmäßig **für den ganzen Server sichtbar**
 (`@everyone` bekommt `ViewChannel` explizit erlaubt) – erst **⛔ Blockieren**
@@ -375,20 +377,35 @@ Der Besitzer steuert seinen Kanal komplett per Buttons:
 
 | Button | Wirkung |
 |--------|---------|
-| 🔒 Sperren / 🔓 Entsperren | Kanal für Neue schließen/öffnen (bestehende Mitglieder bleiben drin). |
+| 🔒 Sperren | Neue Leute kommen nicht mehr rein. **Weiter rein kommen:** der Besitzer, alle, die beim Sperren im Kanal waren, Zugelassene und die Moderation. |
+| 🔓 Entsperren | Öffnet den Kanal wieder für alle. |
+| 🎟️ Zulassen | Lässt eine bestimmte Person rein, auch wenn der Kanal gesperrt ist (hebt eine Blockierung auf). |
 | 👥 User-Limit | Setzt ein Nutzerlimit (0 = unbegrenzt) über ein Formular. |
 | ✏️ Umbenennen | Setzt einen neuen Kanalnamen über ein Formular. |
-| 👑 Besitz übertragen | Übergibt die Kanal-Kontrolle an ein anderes Mitglied im Kanal. |
-| 🥾 Kicken | Entfernt eine Person aus dem Kanal (kann sofort wieder beitreten). Die Auswahl zeigt **nur, wer gerade tatsächlich im Kanal ist** – nicht den ganzen Server. |
+| 👑 Besitz übertragen | Übergibt die Kanal-Kontrolle an ein anderes Mitglied im Kanal. Der bisherige Besitzer bleibt zugelassen. Postet öffentlich im Kanal, wer der neue Besitzer ist. |
+| 🥾 Kicken | Entfernt eine Person aus dem Kanal. Ist der Kanal gesperrt, kommt sie nicht wieder rein. Die Auswahl zeigt **nur, wer gerade tatsächlich im Kanal ist** – nicht den ganzen Server. |
 | ⛔ Blockieren | Entfernt jemanden **und** verwehrt ihm/ihr sowohl den erneuten Zutritt (`Connect`) als auch die **Sicht auf den Kanal** (`ViewChannel`). |
 | ✅ Entblocken | Hebt eine Blockierung wieder vollständig auf – der Kanal ist wieder normal sichtbar. |
-| 🙋 Beanspruchen | Übernimmt einen **verwaisten** Kanal (Besitzer nicht mehr da, du bist drin). Postet öffentlich (nicht ephemeral) im Kanal, wer der neue Besitzer ist. |
+| 🙋 Beanspruchen | Übernimmt einen **verwaisten** Kanal (Besitzer nicht mehr da, du bist drin). Der abwesende Besitzer verliert seine Rechte. Postet öffentlich (nicht ephemeral) im Kanal, wer der neue Besitzer ist. |
 
-Alle Aktionen außer „Beanspruchen“ sind dem aktuellen Besitzer vorbehalten.
-Jede Aktion, die vorher noch Discord-API-Aufrufe braucht (Berechtigungen
-ändern, jemanden aus dem Voice werfen, …), bestätigt die Interaktion zuerst
-(`deferReply()`) und antwortet erst danach – dieselbe Technik wie beim
-[Setup-Wizard](#-setup-wizard-setup) – damit bei spürbarer
+**Rechte, damit sich niemand aussperrt:** Besitzer und Bot haben im Kanal
+ausdrücklich „Kanal ansehen“ und „Verbinden“. Ohne „Verbinden“ verliert man
+in einem Sprachkanal laut Discord auch „Kanal verwalten“ und den Zugriff auf
+den Kanal-Chat mit dem Panel – früher konnte sich ein Besitzer so selbst
+aussperren und den Kanal nicht mehr entsperren. Kanäle aus älteren Versionen
+werden beim Start des Bots (und beim Sperren) automatisch ergänzt.
+
+**Moderation:** Rollen mit „Kanäle verwalten“, „Mitglieder verschieben“ oder
+„Mitglieder moderieren“ (Timeout) dürfen auch gesperrte TempVoice-Kanäle sehen
+und betreten. Moderatoren und Admins können jeden TempVoice-Kanal über das
+Panel steuern und lassen sich dort weder kicken noch blockieren – ebenso
+wenig der Besitzer und Bots.
+
+Alle Aktionen außer „Beanspruchen“ sind dem aktuellen Besitzer und der
+Moderation vorbehalten. Jede Aktion, die vorher noch Discord-API-Aufrufe
+braucht (Berechtigungen ändern, jemanden aus dem Voice werfen, …), bestätigt
+die Interaktion zuerst (`deferReply()`) und antwortet erst danach – dieselbe
+Technik wie beim [Setup-Wizard](#-setup-wizard-setup) – damit bei spürbarer
 Verbindungsverzögerung nicht ständig „Diese Interaktion ist fehlgeschlagen“
 in Discord erscheint.
 

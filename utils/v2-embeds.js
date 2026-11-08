@@ -63,19 +63,28 @@ function buildApplicationPanelContainer(guildId, panelId, panelText, categories 
     return container;
 }
 
-function buildTempVoicePanel(guildId, userId) {
+/**
+ * Steuer-Panel im Chat eines TempVoice-Kanals. Zeigt den aktuellen Besitzer und Status
+ * und wird bei Änderungen (Sperren, Limit, Besitzerwechsel) aktualisiert.
+ */
+function buildTempVoicePanel(guildId, { ownerId, locked = false, userLimit = 0 } = {}) {
+    const status = locked
+        ? '🔒 **Gesperrt** – rein kommen nur der Besitzer, Zugelassene, wer beim Sperren drin war, und die Moderation.'
+        : '🔓 **Offen** – alle können beitreten.';
+    const limit = userLimit > 0 ? `👥 **Limit:** ${userLimit} Personen` : '👥 **Limit:** keins';
     const container = new ContainerBuilder()
         .setAccentColor(getEmbedColor(guildId))
         .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-                `# 🎙️ Dein Temp-Voice\n\nHallo <@${userId}>, das ist dein eigener Sprachkanal!\n` +
-                `Du bist der Besitzer dieses Kanals. Nutze die Knöpfe unten, um ihn zu verwalten.`
+                `# 🎙️ Temp-Voice\n👑 **Besitzer:** <@${ownerId}>\n${status}\n${limit}\n\n` +
+                '-# Der Besitzer verwaltet den Kanal mit den Knöpfen unten. Ist er nicht mehr im Kanal, kann ihn jemand mit 🙋 Beanspruchen übernehmen.'
             )
         );
 
     const row1 = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('tv_lock').setLabel('Sperren').setEmoji('🔒').setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId('tv_unlock').setLabel('Entsperren').setEmoji('🔓').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId('tv_permit').setLabel('Zulassen').setEmoji('🎟️').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('tv_limit').setLabel('User-Limit').setEmoji('👥').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId('tv_rename').setLabel('Umbenennen').setEmoji('✏️').setStyle(ButtonStyle.Secondary)
     );

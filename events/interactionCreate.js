@@ -4,7 +4,6 @@ const {
     ButtonBuilder,
     ButtonStyle,
     MessageFlags,
-    PermissionFlagsBits,
     ModalBuilder,
     TextInputBuilder,
     TextInputStyle,
@@ -17,11 +16,22 @@ const { archiveTicket, softCloseTicket, reopenTicket, getOrCreateStaffThread } =
 const { requestTicketCreation } = require('../tickets/creation');
 const { busyMessage } = require('../tickets/locks');
 const {
-    updateSettings, getPanel, getTicket, getTempVoice, saveTempVoice,
+    updateSettings, getPanel, getTicket, getTempVoice,
     getDepartment, deleteDepartment, getBotStatus, setBotStatus,
 } = require('../utils/store');
 const { PRIORITIES, respondToPriorityChange } = require('../utils/priority');
 const { renameGuard } = require('../rest/renameGuard');
+const {
+    isModerator: isTempVoiceModerator,
+    lockChannel: lockTempVoice,
+    unlockChannel: unlockTempVoice,
+    permitMember: permitIntoTempVoice,
+    blockMember: blockFromTempVoice,
+    unblockMember: unblockFromTempVoice,
+    kickMember: kickFromTempVoice,
+    changeOwner: changeTempVoiceOwner,
+    setUserLimit: setTempVoiceUserLimit,
+} = require('../utils/tempvoice');
 const services = require('../core/services');
 const {
     MAX_QUESTIONS,
@@ -600,44 +610,57 @@ const TV_SELECT_PROMPTS = {
     tv_kick: 'Wen möchtest du aus dem Kanal kicken?',
     tv_block: 'Wen möchtest du blockieren?',
     tv_unblock: 'Wen möchtest du entblocken?',
+    tv_permit: 'Wen möchtest du in den Kanal lassen (auch wenn er gesperrt ist)?',
 };
+
+async function resolveGuildMember(guild, channel, userId) {
+    return channel.members.get(userId)
+        || guild.members.cache.get(userId)
+        || await guild.members.fetch(userId).catch(() => null);
+}
+
+/** Besitzer, Bots und Moderation lassen sich über das Panel weder kicken noch blockieren. */
+function protectedTempVoiceTarget(target, record, verb) {
+    if (!target) return null;
+    if (target.id === record.ownerId) return `❌ Der Besitzer kann nicht ${verb} werden.`;
+    if (target.user?.bot) return `❌ Bots können nicht ${verb} werden.`;
+    if (isTempVoiceModerator(target)) return `❌ Moderatoren und Admins können nicht ${verb} werden.`;
+    return null;
+}
 
 async function handleTempVoice(interaction) {
     const cid = interaction.customId;
     const channel = interaction.channel;
-    const isOwner = () => channel.permissionsFor(interaction.member).has(PermissionFlagsBits.ManageChannels);
+    const record = channel ? getTempVoice(channel.id) : null;
+    if (!record) return interaction.reply(E.error('❌ Das ist kein TempVoice-Kanal (mehr).', true));
 
     if (interaction.isButton() && cid === 'tv_claim') {
-        const record = getTempVoice(channel.id);
-        if (!record) return interaction.reply(E.error('❌ Das ist kein TempVoice-Kanal.', true));
         if (channel.members.has(record.ownerId)) {
             return interaction.reply(E.error(`❌ Der Besitzer <@${record.ownerId}> ist noch im Kanal.`, true));
         }
         if (interaction.member.voice.channelId !== channel.id) {
             return interaction.reply(E.error('❌ Du musst im Kanal sein, um ihn zu beanspruchen.', true));
         }
-
         await interaction.deferReply();
-
-        await channel.permissionOverwrites.delete(record.ownerId).catch(() => {});
-        await channel.permissionOverwrites.edit(interaction.user.id, { ManageChannels: true, MoveMembers: true });
-        saveTempVoice(channel.id, { ...record, ownerId: interaction.user.id });
-
+        await changeTempVoiceOwner(channel, record, interaction.user.id, { keepPreviousOwner: false });
         return interaction.editReply(E.success(`🙋 <@${interaction.user.id}> ist nun der neue Besitzer dieses Kanals.`));
     }
 
-    if (!isOwner()) {
-        return interaction.reply(E.error('❌ Nur der Besitzer dieses Kanals darf diese Einstellungen vornehmen!', true));
+    if (interaction.user.id !== record.ownerId && !isTempVoiceModerator(interaction.member)) {
+        return interaction.reply(E.error('❌ Nur der Besitzer dieses Kanals (oder die Moderation) darf diese Einstellungen vornehmen!', true));
     }
 
     if (interaction.isButton() && cid === 'tv_lock') {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-        await channel.permissionOverwrites.edit(channel.guild.id, { Connect: false });
-        return interaction.editReply(E.error('🔒 Kanal ist nun geschlossen!'));
+        await lockTempVoice(channel, record);
+        return interaction.editReply(E.success(
+            '🔒 Kanal ist gesperrt. Du, alle die gerade drin sind, Zugelassene und die Moderation kommen weiterhin rein.\n' +
+            'Mit 🎟️ **Zulassen** lässt du weitere Personen rein, mit 🔓 **Entsperren** öffnest du ihn wieder.'
+        ));
     }
     if (interaction.isButton() && cid === 'tv_unlock') {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-        await channel.permissionOverwrites.edit(channel.guild.id, { Connect: null });
+        await unlockTempVoice(channel, record);
         return interaction.editReply(E.success('🔓 Kanal ist wieder für alle offen!'));
     }
 
@@ -668,9 +691,10 @@ async function handleTempVoice(interaction) {
     }
 
     if (interaction.isButton() && cid === 'tv_kick') {
-        const kickable = [...channel.members.values()].filter(m => m.id !== interaction.user.id);
+        const kickable = [...channel.members.values()]
+            .filter(m => m.id !== interaction.user.id && !protectedTempVoiceTarget(m, record, 'gekickt'));
         if (kickable.length === 0) {
-            return interaction.reply(E.error('❌ Aktuell ist niemand sonst in diesem Kanal.', true));
+            return interaction.reply(E.error('❌ Aktuell ist niemand im Kanal, den du kicken kannst.', true));
         }
 
         const select = new StringSelectMenuBuilder()
@@ -679,7 +703,7 @@ async function handleTempVoice(interaction) {
             .setMinValues(1)
             .setMaxValues(1);
         kickable.slice(0, 25).forEach(m => {
-            select.addOptions(new StringSelectMenuOptionBuilder().setLabel(m.displayName).setValue(m.id).setDescription(m.user.tag));
+            select.addOptions(new StringSelectMenuOptionBuilder().setLabel(m.displayName.slice(0, 100)).setValue(m.id).setDescription(m.user.tag.slice(0, 100)));
         });
 
         return interaction.reply({
@@ -703,12 +727,12 @@ async function handleTempVoice(interaction) {
     }
 
     if (interaction.isModalSubmit() && cid === 'tv_limit_modal') {
-        const limitNum = parseInt(interaction.fields.getTextInputValue('limit_input'));
+        const limitNum = parseInt(interaction.fields.getTextInputValue('limit_input'), 10);
         if (isNaN(limitNum) || limitNum < 0 || limitNum > 99) {
             return interaction.reply(E.error('❌ Bitte gib eine gültige Zahl zwischen 0 und 99 ein!', true));
         }
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-        await channel.setUserLimit(limitNum);
+        await setTempVoiceUserLimit(channel, record, limitNum);
         return interaction.editReply(E.success(`👥 Das User-Limit wurde auf **${limitNum === 0 ? 'Unendlich' : limitNum}** gesetzt!`));
     }
     if (interaction.isModalSubmit() && cid === 'tv_rename_modal') {
@@ -728,20 +752,20 @@ async function handleTempVoice(interaction) {
     if ((interaction.isUserSelectMenu() || interaction.isStringSelectMenu()) && cid.endsWith('_select')) {
         const action = cid.slice(0, -'_select'.length);
         const targetId = interaction.values[0];
-        const record = getTempVoice(channel.id);
-        if (!record) return interaction.reply(E.error('❌ Das ist kein TempVoice-Kanal (mehr).', true));
 
         if (action === 'tv_transfer') {
             if (targetId === record.ownerId) {
                 return interaction.reply(E.error('❌ Diese Person ist bereits der Besitzer.', true));
             }
-            if (!channel.members.has(targetId)) {
+            const target = channel.members.get(targetId);
+            if (!target) {
                 return interaction.reply(E.error('❌ Diese Person muss sich im Kanal befinden, um ihn zu übernehmen.', true));
             }
+            if (target.user?.bot) {
+                return interaction.reply(E.error('❌ Bots können keinen Kanal übernehmen.', true));
+            }
             await interaction.deferReply();
-            await channel.permissionOverwrites.delete(record.ownerId).catch(() => {});
-            await channel.permissionOverwrites.edit(targetId, { ManageChannels: true, MoveMembers: true });
-            saveTempVoice(channel.id, { ...record, ownerId: targetId });
+            await changeTempVoiceOwner(channel, record, targetId, { keepPreviousOwner: true });
             return interaction.editReply(E.success(`👑 <@${targetId}> ist jetzt der Besitzer dieses Kanals.`));
         }
 
@@ -750,29 +774,46 @@ async function handleTempVoice(interaction) {
             if (!targetMember) {
                 return interaction.reply(E.error('❌ Diese Person ist nicht (mehr) im Kanal.', true));
             }
+            const denied = protectedTempVoiceTarget(targetMember, record, 'gekickt');
+            if (denied) return interaction.reply(E.error(denied, true));
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-            await targetMember.voice.disconnect('Vom Besitzer aus dem TempVoice gekickt');
+            await kickFromTempVoice(channel, targetMember);
             return interaction.editReply(E.success(`🥾 <@${targetId}> wurde aus dem Kanal gekickt.`));
         }
 
         if (action === 'tv_block') {
-            if (targetId === record.ownerId) {
+            if (targetId === interaction.user.id) {
                 return interaction.reply(E.error('❌ Du kannst dich nicht selbst blockieren.', true));
             }
+            const denied = protectedTempVoiceTarget(
+                await resolveGuildMember(interaction.guild, channel, targetId) || { id: targetId, user: interaction.users?.get(targetId) },
+                record, 'blockiert'
+            );
+            if (denied) return interaction.reply(E.error(denied, true));
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-            await channel.permissionOverwrites.edit(targetId, { ViewChannel: false, Connect: false });
-            const targetMember = channel.members.get(targetId);
-            if (targetMember) await targetMember.voice.disconnect('Vom Kanal blockiert').catch(() => {});
+            await blockFromTempVoice(channel, targetId);
             return interaction.editReply(E.success(`⛔ <@${targetId}> wurde blockiert und kann den Kanal nicht mehr sehen oder betreten.`));
         }
 
         if (action === 'tv_unblock') {
-            if (targetId === record.ownerId) {
-                return interaction.reply(E.error('❌ Der Besitzer kann nicht entblockt werden.', true));
+            if (targetId === record.ownerId || interaction.users?.get(targetId)?.bot) {
+                return interaction.reply(E.error('❌ Diese Person kann nicht entblockt werden.', true));
             }
             await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-            await channel.permissionOverwrites.delete(targetId).catch(() => {});
+            await unblockFromTempVoice(channel, targetId);
             return interaction.editReply(E.success(`✅ <@${targetId}> wurde entblockt und sieht den Kanal wieder.`));
+        }
+
+        if (action === 'tv_permit') {
+            if (targetId === record.ownerId) {
+                return interaction.reply(E.error('❌ Diese Person ist der Besitzer und kommt sowieso rein.', true));
+            }
+            if (interaction.users?.get(targetId)?.bot) {
+                return interaction.reply(E.error('❌ Bots müssen nicht zugelassen werden.', true));
+            }
+            await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+            await permitIntoTempVoice(channel, targetId);
+            return interaction.editReply(E.success(`🎟️ <@${targetId}> darf jetzt in den Kanal – auch wenn er gesperrt ist.`));
         }
     }
 }

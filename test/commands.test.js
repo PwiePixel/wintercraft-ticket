@@ -8,6 +8,7 @@ const { createHarness } = require('./helpers/harness');
 const fx = require('./helpers/fixtures');
 const store = require('../utils/store');
 const { handleVoiceStateUpdate } = require('../utils/tempvoice');
+const { Collection } = require('discord.js');
 
 const admin = fx.userPayload(fx.snowflake(), 'admin');
 const asAdmin = { roles: [fx.IDS.adminRole], permissions: fx.ALL_PERMS };
@@ -214,7 +215,10 @@ describe('Slash-Commands, Buttons, Select-Menüs und Modals (über HTTP)', () =>
 describe('TempVoice-Auslösung', () => {
     test('Mute/Deafen im Join-Kanal erzeugt KEINEN weiteren Kanal', async () => {
         let created = 0;
-        const guild = { id: 'g', channels: { create: async () => { created++; return { id: 'x', members: new Map(), delete: async () => {}, send: async () => {} }; } } };
+        const guild = {
+            id: 'g', client: { user: { id: 'bot' } }, members: { me: null }, roles: { cache: new Collection() },
+            channels: { create: async () => { created++; return { id: 'x', guild, userLimit: 0, members: new Map(), delete: async () => {}, send: async () => ({ id: 'm' }) }; } },
+        };
         const settings = { tempvoiceChannelId: 'join' };
         const state = { guild, channelId: 'join', channel: { parentId: null }, member: { id: 'u', user: { username: 'u' }, voice: { channelId: 'join', setChannel: async () => {} } } };
         await handleVoiceStateUpdate(state, { ...state }, () => settings); // gleicher Kanal: nur Mute/Deafen
